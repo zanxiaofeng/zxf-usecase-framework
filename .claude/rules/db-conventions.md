@@ -1,63 +1,44 @@
 ---
 paths:
-  - "**/*.sql"
-  - "**/infrastructure/**/*.java"
-  - "**/application*.yml"
-  - "**/application*.yaml"
-  - "**/application*.properties"
+- '**/*.sql'
+- '**/*.java'
+- '**/*.yml'
+- '**/*.yaml'
+- '**/*.properties'
 ---
 # Database Conventions
 
-**版本：** 1.2（2026-08-20 修订：同步 sibling 判空治理变更——补「约束三层对齐」小节）
-
-> **职责边界：** 本文件定义 JPA 实体（`{Entity}JpaEntity`）映射规则、`@Version` 乐观锁、持久化映射、索引策略、N+1 查询防护。迁移文件规范见 `db-migration.md`，分层位置见 `architecture.md` §5.1。
->
-> **适用边界：** 本文件在项目引入持久层（Spring Data JPA + Flyway + MySQL）后生效；未引入持久层的项目本章暂不适用，引入时按本章执行。
-
-***
-
-## Persistence 分层（六边形架构）
-
-持久化全部技术细节收敛在 `infrastructure/adapter/out/persistence/`，**领域模型（`domain/model/`）不含任何 JPA 注解**：
-
-```
-infrastructure/adapter/out/persistence/
-├── entity/{Entity}JpaEntity.java        # JPA 实体（技术对象，非领域模型）
-├── repository/{Entity}JpaRepository.java  # Spring Data JPA 接口
-├── mapper/{Entity}PersistenceMapper.java  # JpaEntity ↔ 领域模型双向转换（唯一转换处）
-├── adapter/{Entity}RepositoryAdapter.java # 实现 application/port/out 仓库端口
-└── config/JpaConfig.java                # 配置就近管理
-```
+> **职责边界：** 本文件定义 Entity 映射规则、`@Version` 乐观锁、H2 兼容性、索引策略、N+1 查询防护。迁移文件规范见 `db-migration.md`，Entity 领域方法与 Lombok 模板见 `architecture.md` §3.1。
 
 ***
 
 ## Migration Rules
-
 - All DDL via Flyway migration
 - Naming: `V{version}__{description}.sql`
-- **Flyway 10+ 方言拆分**：MySQL 支持需额外依赖 `org.flywaydb:flyway-mysql`（SB4 的 flyway starter 只带 flyway-core，缺失时启动报 `Unsupported Database: MySQL 8.0`）
-- **Never modify merged migrations** — add corrective migrations instead
+- H2 compatible: avoid MySQL-specific syntax in core migrations
 - Test data via `@Sql` scripts in `src/test/resources/sql-data/` (cleanup + init + cases)
-- 集成/e2e 测试用 Testcontainers 起真实 MySQL，Flyway 自动执行迁移，不再维护 H2 方言分支；MySQL 专有语法无需拆分 `db/migration/mysql/`
+- MySQL-specific in `db/migration/mysql/`
+- **Never modify merged migrations** — add corrective migrations instead
 
 > 完整迁移规范见 `db-migration.md`。
 
 ***
 
-## JpaEntity Rules
+## Entity Rules
 
 > 基于 **JPA / Hibernate 7**（Spring Boot 默认持久层）。**MyBatis Plus** 项目的对应方案见下方「MyBatis Plus 替代」小节。
 
-### JpaEntity 模板
+### Entity 模板
 
 ```java
-// infrastructure/adapter/out/persistence/entity/{Entity}JpaEntity.java
 @Entity
 @Table(name = "{table_name}")
 @Getter
-@Setter
 @NoArgsConstructor(access = AccessLevel.PROTECTED)
-public class {Entity}JpaEntity {
+@AllArgsConstructor(access = AccessLevel.PRIVATE)
+@Builder
+@ToString(of = {"id", "{key_field}"})
+public class {Entity} {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
@@ -70,17 +51,17 @@ public class {Entity}JpaEntity {
     // 枚举：必须 STRING 持久化，禁止 ORDINAL
     @Enumerated(EnumType.STRING)
     @Column(length = 20)
-    private {Entity}Status status;
+    @Builder.Default
+    private {Entity}Status status = {Entity}Status.ACTIVE;
 
     // 乐观锁：所有可变实体必须
     @Version
     private Long version;
 
     // 时间戳：OffsetDateTime，不用 Date/LocalDateTime
-    @Column(name = "created_at", updatable = false)
+    @Column(updatable = false)
     private OffsetDateTime createdAt;
 
-    @Column(name = "updated_at")
     private OffsetDateTime updatedAt;
 
     // ── 生命周期回调 ──
@@ -94,47 +75,42 @@ public class {Entity}JpaEntity {
     protected void onUpdate() {
         updatedAt = OffsetDateTime.now();
     }
-}
-```
 
-> JpaEntity 是纯持久化对象：**不放业务方法**（业务行为在 `domain/model/{Entity}.java`）、不用 `@Builder` 强制工厂（由 PersistenceMapper 装配字段）。审计时间戳、乐观锁、软删除都是它的职责。
+    // ── 领域方法：封装业务规则 ──
 
-### PersistenceMapper 模板
-
-```java
-// infrastructure/adapter/out/persistence/mapper/{Entity}PersistenceMapper.java
-public final class {Entity}PersistenceMapper {
-
-    private {Entity}PersistenceMapper() {}
-
-    public static {Entity} toDomain({Entity}JpaEntity entity) {
-        // 领域工厂/构造器完成不变式重建
-        return new {Entity}(new {Entity}Id(entity.getId()), entity.getName(), …);
+    public void rename(String newName) {
+        Assert.hasText(newName, "name must not be blank");
+        this.name = newName;
     }
 
-    public static {Entity}JpaEntity toEntity({Entity} entity) {
-        {Entity}JpaEntity result = new {Entity}JpaEntity();
-        result.setId(entity.getId() != null ? entity.getId().value() : null);
-        result.setName(entity.getName());
-        return result;
+    // ── equals/hashCode：基于 id (JPA Identity Pattern) ──
+
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!(o instanceof {Entity} that)) return false;
+        return id != null && id.equals(that.id);
+    }
+
+    @Override
+    public int hashCode() {
+        return getClass().hashCode();
     }
 }
 ```
-
-**规则：** 双向转换只在此处发生；字段变更时只改这一个文件 + 领域模型。
 
 ### 关键规则
 
 | 规则 | 说明 |
 |------|------|
-| 位置 | `{Entity}JpaEntity` 在 `infrastructure/adapter/out/persistence/entity/`，禁止出现在 `domain/` |
-| Id | auto-generated (`IDENTITY` for MySQL)；聚合根也可用业务标识（`String` + 值对象映射） |
-| Timestamps | `@PrePersist` / `@PreUpdate` 生命周期回调（见 `architecture.md` §7.1），`OffsetDateTime` 类型；不依赖 `@Builder.Default`，纯时间戳场景不引入 JPA Auditing |
+| Id | auto-generated (`IDENTITY` for MySQL, `SEQUENCE` for PostgreSQL) |
+| Timestamps | 用 `@PrePersist` / `@PreUpdate` 生命周期回调（见 `architecture.md` §7.1），`OffsetDateTime` 类型；不依赖 `@Builder.Default`，纯时间戳场景不引入 JPA Auditing |
 | Enums | use `@Enumerated(EnumType.STRING)`, **never ORDINAL** |
 | Columns | never nullable for required fields, use `nullable = false` |
-| **乐观锁** | **所有可变 JpaEntity 必须启用 `@Version`**（防止并发更新丢失数据） |
-| 构造器保护 | `@NoArgsConstructor(access = PROTECTED)`，字段由 PersistenceMapper 装配 |
-| 软删除 | `deletedAt` 字段 + `@SQLRestriction("deleted_at IS NULL")`（Hibernate 7，替代已废弃的 `@Where`） |
+| **乐观锁** | **所有可变实体必须启用 `@Version`**（防止并发更新丢失数据） |
+| 构造器保护 | `@NoArgsConstructor(access = PROTECTED)` + `@AllArgsConstructor(access = PRIVATE)`，强制通过 Builder 或工厂创建 |
+| equals/hashCode | 基于 id（JPA Identity Pattern）；未持久化实体（id 为 null）用 `getClass().hashCode()` 避免冲突 |
+| 领域方法 | 状态变更通过意图明确的方法（`activate()` / `rename()`），替代 setter |
 
 ### 约束三层对齐（DTO ↔ 实体 ↔ DDL）
 
@@ -153,6 +129,8 @@ public final class {Entity}PersistenceMapper {
 
 ### @Version (Optimistic Locking)
 
+**所有可变实体必须添加 `@Version`：**
+
 ```sql
 -- DDL
 CREATE TABLE {table} (
@@ -163,16 +141,18 @@ CREATE TABLE {table} (
 ```
 
 ```java
-// JpaEntity
+// Entity
 @Version
 private Long version;
 ```
 
-JPA 自动处理：更新时检查 version，不匹配抛 `OptimisticLockingFailureException`。**由 `{Entity}RepositoryAdapter` 翻译为领域异常**（如 `{Entity}VersionConflictException`，带 cause），不把 Spring Data 异常类型泄露到应用层（`architecture.md` §7.2）。
+JPA 自动处理：更新时检查 version，不匹配抛出 `OptimisticLockingFailureException`。
+
+> Service 层乐观锁异常处理见 `service-conventions.md` §5。异常处理完整规范见 `exception-handling.md`。
 
 ### MyBatis Plus 替代(JPA → MyBatis Plus)
 
-选用 MyBatis Plus 的工程,持久化对象（`{Entity}MpEntity`，同样位于 `infrastructure/adapter/out/persistence/entity/`）对应方案:
+选用 MyBatis Plus 的工程,JPA 注解不生效,对应方案:
 
 | 关注点 | JPA(Hibernate 7) | MyBatis Plus |
 |--------|------|------|
@@ -185,25 +165,7 @@ JPA 自动处理：更新时检查 version，不匹配抛 `OptimisticLockingFail
 
 ***
 
-## 测试数据库策略
-
-**集成/e2e 测试使用 Testcontainers 真实 MySQL**（与生产同方言、同 Flyway 迁移），不依赖 H2 模拟——消除方言差异导致的假阳性/假阴性：
-
-```java
-@Container
-static MySQLContainer<?> mysql = new MySQLContainer<>("mysql:8.0");
-
-@DynamicPropertySource
-static void configureProperties(DynamicPropertyRegistry registry) {
-    registry.add("spring.datasource.url", mysql::getJdbcUrl);
-    registry.add("spring.datasource.username", mysql::getUsername);
-    registry.add("spring.datasource.password", mysql::getPassword);
-}
-```
-
-> H2 仅在无法使用容器的受限 CI 环境作为降级选项；此时核心迁移须保持 H2 兼容（见下表）。
-
-### H2 兼容参考（仅降级场景）
+## H2 Compatibility
 
 | MySQL | H2 | Notes |
 |-------|----|-------|
@@ -218,14 +180,13 @@ static void configureProperties(DynamicPropertyRegistry registry) {
 | ON UPDATE CURRENT_TIMESTAMP | omit — use `@PreUpdate` instead | MySQL-specific auto-update |
 | FULLTEXT INDEX | omit — use application-level search | H2 does not support FULLTEXT |
 
-**OffsetDateTime 与 MySQL 的时区行为：** MySQL 的 `TIMESTAMP` 列存储时转换为 UTC，读取时转换为会话时区（不保留时区偏移）。`DATETIME` 不做转换。H2 的 `TIMESTAMP WITH TIME ZONE` 保留完整偏移量。
+**OffsetDateTime 与 MySQL 的时区行为：** MySQL 的 `TIMESTAMP` 列存储时转换为 UTC，读取时转换为会话时区（不保留时区偏移）。`DATETIME` 不做转换。H2 的 `TIMESTAMP WITH TIME ZONE` 保留完整偏移量。生产 DDL 使用 `TIMESTAMP` 或 `DATETIME`，测试用 H2 的 `TIMESTAMP WITH TIME ZONE`。
 
 ***
 
 ## Index Strategy
 
 **何时创建索引：**
-
 - 外键列（`CONSTRAINT fk_{table}_{referenced} FOREIGN KEY ...`）
 - 常查询的 WHERE 条件列
 - 唯一约束（`UNIQUE INDEX`）
@@ -247,19 +208,17 @@ static void configureProperties(DynamicPropertyRegistry registry) {
 ```java
 // 方式一：@EntityGraph 预加载关联
 @EntityGraph(attributePaths = {"orders"})
-List<{Entity}JpaEntity> findAll();
+List<User> findAll();
 
 // 方式二：JOIN FETCH in @Query
-@Query("SELECT u FROM {Entity}JpaEntity u JOIN FETCH u.orders WHERE u.id = :id")
-Optional<{Entity}JpaEntity> findWithOrders(@Param("id") Long id);
+@Query("SELECT u FROM User u JOIN FETCH u.orders WHERE u.id = :id")
+Optional<User> findWithOrders(@Param("id") Long id);
 
 // 方式三：@BatchSize 批量加载
 @BatchSize(size = 50)
 @OneToMany(mappedBy = "user")
-private List<OrderJpaEntity> orders;
+private List<Order> orders;
 ```
-
-> 计数场景禁止 `findByXxx(…).size()`——出端口提供 `countByXxx`（`architecture.md` §8 反模式 #10）。
 
 ***
 

@@ -1,55 +1,86 @@
 ---
 paths:
-  - "**/domain/**/*.java"
-  - "**/application/**/*.java"
-  - "**/infrastructure/**/*.java"
+- '**/domain/**/*.java'
+- '**/application/**/*.java'
+- '**/infrastructure/**/*.java'
+- '**/interfaces/**/*.java'
 ---
-# 六边形架构规范（Ports & Adapters）
+# 四层架构规范
 
-基于六边形架构（Hexagonal / Ports & Adapters）的包结构最佳实践。适用于 Spring Boot 4.x + JPA（Hibernate 7）项目。
+基于六边形架构（Hexagonal / Ports & Adapters）与领域驱动设计（DDD）的四层架构最佳实践。适用于 Spring Boot 4.x + JPA（Hibernate 7）项目。
 
-> **架构权威：** 完整设计指南（含代码示例与说理）见 `docs/SpringBoot六边形架构包结构设计指南.md`。本文件定义**分层规则、包结构、各层职责概述、跨领域关注点、反模式**；各层的详细编码规范见对应专题文件（见文末导航表）。
+> **职责边界：** 本文件定义**分层规则、包结构、各层职责概述、跨领域关注点、反模式**。各层的详细编码规范见对应专题文件（见文末导航表）。
+
+***
+
+## 架构特点与适用场景
+
+### 核心特点
+
+| 特点 | 说明 | 设计取舍 |
+|------|------|---------|
+| **六边形架构（Ports & Adapters）** | 内圈定义 Port 接口（仓储 Port 归 Domain，下游 Client Port 归 `application/port/out`），Infrastructure 实现 Adapter | 业务核心与技术细节解耦，内圈不知道谁在使用它 |
+| **依赖倒置** | Application 与 Infrastructure 都依赖 Domain 的抽象，Domain 不依赖任何业务层 | 更换技术实现（存储选型、下游协议）不动业务核心；代价是接口 + 实现对的维护成本 |
+| **充血 Domain + DDD 战术模式** | Entity 含领域方法、VO 封装校验规则、Domain Service 按需处理跨聚合规则 | 业务规则有唯一归属，领域模型本身是核心资产 |
+| **Application 纯编排** | Service 只做 DTO ↔ Domain 转换与用例编排；事务边界集中在 Service（类级 `@Transactional(readOnly = true)`，写方法覆盖） | 编排与规则分离，事务语义在 Service 类内一处可查 |
+| **Interfaces 零业务逻辑** | Controller 只做 HTTP ↔ Java 转换，DTO 校验在入口触发 | 协议层与业务层互不渗透 |
+| **Port 天然可测** | Port 是纯 Java 接口，单元测试用 Mockito 直接 mock，无需 Spring Context 与数据库 | 核心业务可脱离框架快速测试；真实行为验证交给 API Test / Contract Test |
+
+### 适用场景
+
+**适合：**
+
+- 领域规则复杂、需要长期演进维护的业务系统 — 领域模型是核心资产，值得为隔离它付出 Port/Adapter 的固定成本
+- 技术选型可能变化的系统：存储引擎替换、下游协议迁移、同一 Port 存在多实现（多租户、多下游版本并存）
+- 对可测试性要求高：核心业务需脱离 Spring 与数据库快速单测
+- 团队熟悉 DDD，希望用 Port/Adapter 边界显式守护分层，防止技术细节渗透进业务核心
+
+**不适合（需要重新评估架构）：**
+
+- 简单 CRUD 为主、领域规则单薄 → Port + Adapter + JpaRepository + Service 的固定文件成本是过度设计，直接经典三层（Controller → Service → Spring Data）更经济
+- 读写规模差异巨大、查询需要独立读模型 / 物化视图承载 → 应演进到完整 CQRS + 消息投递
+- 团队更需要统一用例套路与集中事务门面（Command/Query 驱动），而非领域隔离 → 用例驱动的轻量分层（CQRS-lite 门面模式）更合适
+
+> 理解上述取舍后再读后文规则，能区分「硬性规范约束」与「可按项目实际情况调整的务实选择」。
 
 ***
 
 ## 1. 分层与依赖规则
 
-三层结构：**领域层（domain）为核心，应用层（application）包裹领域层，基础设施层（infrastructure）在最外层**。
-
 ```
-                      ┌─────────────────────────────────────┐
-                      │  Infrastructure                     │
-                      │  adapter.in: web/messaging/scheduler│
-                      │  adapter.out: persistence/…/external│
-                      └──────────────┬──────────────────────┘
+                       ┌───────────────────────────────────┐
+                       │  Interfaces  (HTTP 入口)            │
+                       │  Controller, ExceptionHandler       │
+                       └─────────────┬─────────────────────┘
                                      │ 依赖
-                      ┌──────────────▼──────────────────────┐
-                      │  Application                        │
-                      │  port.in (UseCase), port.out,       │
-                      │  service, dto                       │
-                      └──────────────┬──────────────────────┘
+                       ┌─────────────▼─────────────────────┐
+                       │  Application  (业务编排)             │
+                       │  Service, DTO, Mapper               │
+                       └─────────────┬─────────────────────┘
                                      │ 依赖
-                      ┌──────────────▼──────────────────────┐
-                      │  Domain                             │
-                      │  model, event, exception            │
-                      │  （零框架依赖）                       │
-                      └─────────────────────────────────────┘
+                       ┌─────────────▼─────────────────────┐
+                       │  Domain  (核心业务)                  │
+                       │  Entity, VO, Port, DomainException  │
+                       └───────────────────────────────────┘
+                                     ▲ 依赖
+                       ┌─────────────┴─────────────────────┐
+                       │  Infrastructure  (技术实现)          │
+                       │  Adapter, ClientImpl, Config        │
+                       └───────────────────────────────────┘
 ```
 
 **依赖规则（必须严格遵守）：**
 
 | 层 | 允许依赖 | 禁止依赖 |
 |----|---------|---------|
-| Domain | 仅 JDK（测试可用 JUnit/AssertJ） | Spring、JPA、Kafka、Lombok 等一切框架 |
-| Application | domain；Spring 装配注解（`spring-context`/`spring-tx`）；Lombok | infrastructure、任何 starter、JPA/Kafka/HTTP 客户端等技术 |
-| Infrastructure | application、domain、Spring Boot 全家桶 | —（最外层） |
+| Domain | JDK, Jakarta Persistence, Spring Data types (Page/Pageable), spring-core (`Assert`), spring-web (`HttpStatus`，ErrorCode HTTP 映射), Lombok | application, infrastructure, interfaces |
+| Application | domain, `application/port/out`（本层拥有的下游 Port）, Spring 基础设施类型（事务、事件发布、分页） | infrastructure, interfaces |
+| Infrastructure | domain, `application/port/out`（仅下游 Port 接口，用于实现 Adapter） | application（port/out 除外）, interfaces |
+| Interfaces | application (`port/in` 用例端口与 DTO), domain (ErrorCode, BusinessException only) | infrastructure |
 
-**核心原则：**
-
-- 依赖方向永远向内指向领域层；外层可以依赖内层，内层绝对不可依赖外层。
-- `adapter.in` 只调用 `application.port.in`（UseCase 接口），不直接触碰领域对象与出端口。
-- `adapter.out` 实现 `application.port.out` 接口，技术细节（JPA、Kafka、RestClient）止步于此。
-- **Repository / Gateway / EventPublisher 端口只在 `application/port/out` 定义一份**，domain 与 infrastructure 均不重复定义。
+> **核心原则：** 端口归内圈：仓储 Port 归 Domain 聚合包，下游 Client Port 归 `application/port/out`（由消费该能力的应用层拥有）；Infrastructure 实现 Adapter，依赖指向内圈接口。
+>
+> **Domain 框架依赖登记（务实妥协）：** spring-core `Assert`（Entity 前置条件）与 spring-web `HttpStatus`（ErrorCode 的 HTTP 映射）为已登记例外，除此之外不得引入新的 Spring 依赖；本项目**不宣称**零框架依赖的纯领域层。
 
 ***
 
@@ -58,208 +89,220 @@ paths:
 ```
 com.example.{project}
 ├── {Project}Application.java
-├── domain/                                  # 领域层（零框架依赖）
-│   ├── model/                               # 实体、值对象（纯 POJO / record）
-│   │   ├── {Entity}.java
-│   │   ├── {Entity}Id.java                  # 标识符值对象（可选）
-│   │   └── …Vo.java                         # 带校验/计算规则的值对象
-│   ├── service/                             # 领域策略/领域服务（按需，零框架依赖）
-│   │   └── {BusinessConcept}Policy.java     # 跨聚合事实的规则计算，不访问端口
-│   ├── event/
-│   │   ├── DomainEvent.java                 # 事件标记接口
-│   │   └── {Entity}CreatedEvent.java        # record，implements DomainEvent
-│   └── exception/                           # 类型化业务异常
-│       ├── DomainException.java             # 公共基类（errorCode + message）
-│       └── {BusinessCondition}Exception.java
+├── domain/
+│   ├── common/                         # BusinessException, ErrorCode
+│   ├── {entity}/
+│   │   ├── {Entity}.java               # 聚合根 / JPA Entity
+│   │   ├── {Entity}Id.java             # 标识符 VO (可选)
+│   │   ├── {Entity}Status.java         # 状态枚举
+│   │   └── {Entity}Repository.java     # Repository Port (纯 Java 接口)
+│   └── {entity}/vo/                    # Value Objects (可选)
+│       └── Email.java                  # 封装校验规则的不可变值对象
 ├── application/
 │   ├── port/
-│   │   ├── in/                              # 入端口（Driving Port）
-│   │   │   └── {Action}{Entity}UseCase.java
-│   │   └── out/                             # 出端口（Driven Port）——仓库接口唯一定义处
-│   │       ├── {Entity}Repository.java
-│   │       ├── {Service}Gateway.java        # 外部系统端口
-│   │       └── EventPublisher.java
-│   ├── service/
-│   │   └── {Entity}Service.java             # implements XxxUseCase
-│   └── dto/
-│       ├── {Action}{Entity}Command.java
-│       └── {Entity}Dto.java                 # 含 from() 静态工厂
+│   │   ├── in/
+│   │   │   └── {Entity}UseCase.java           # 入站用例 Port (Controller/Consumer/Scheduler 依赖)
+│   │   └── out/
+│   │       └── {ServiceName}Client.java    # 下游服务 Port (纯 Java 接口，实现在 infrastructure)
+│   └── {entity}/
+│       ├── dto/
+│       │   ├── Create{Entity}Request.java
+│       │   ├── Update{Entity}Request.java
+│       │   ├── {Entity}Query.java      # 查询条件 DTO
+│       │   └── {Entity}Response.java
+│       ├── mapper/
+│       │   └── {Entity}Mapper.java
+│       └── {Entity}Service.java        # 实现 {Entity}UseCase（入站端口在 port/in）
 ├── infrastructure/
-│   ├── adapter/
-│   │   ├── in/                              # 入站适配器（Upstream）
-│   │   │   ├── web/
-│   │   │   │   ├── controller/{Entity}Controller.java
-│   │   │   │   ├── dto/                     # Request / Response
-│   │   │   │   ├── common/ApiResponse.java
-│   │   │   │   ├── mapper/{Entity}WebMapper.java
-│   │   │   │   └── exception/GlobalExceptionHandler.java
-│   │   │   ├── messaging/                   # 消息消费者
-│   │   │   └── scheduler/                   # 定时任务
-│   │   └── out/                             # 出站适配器（Downstream）
-│   │       ├── persistence/
-│   │       │   ├── entity/{Entity}JpaEntity.java
-│   │       │   ├── repository/{Entity}JpaRepository.java
-│   │       │   ├── adapter/{Entity}RepositoryAdapter.java
-│   │       │   ├── mapper/{Entity}PersistenceMapper.java
-│   │       │   └── config/JpaConfig.java    # 配置就近管理
-│   │       ├── messaging/                   # 消息生产者（KafkaEventPublisher）
-│   │       └── external/                    # 外部系统（{Service}GatewayAdapter + config）
-│   └── config/                              # 仅跨适配器共享的全局配置（SecurityConfig 等）
-└── （测试见 §9，位于 src/test/java 同构包）
+│   ├── config/
+│   ├── persistence/
+│   │   ├── {Entity}JpaRepository.java  # Spring Data JPA
+│   │   └── {Entity}JpaAdapter.java     # 实现 domain Repository Port
+│   └── downstream/
+│       └── {ServiceName}ClientImpl.java
+└── interfaces/
+    ├── common/
+    │   ├── ApiResponse.java
+    │   └── GlobalExceptionHandler.java
+    └── {entity}/
+        └── {Entity}Controller.java
 ```
 
 **命名约定：**
 
 | 类型 | 命名模式 | 示例 |
 |------|---------|------|
-| 入端口 | `{Action}{Entity}UseCase` | `CreateOrderUseCase` |
-| 应用服务 | `{Entity}Service` | `OrderService` |
-| 出端口（仓库） | `{Entity}Repository` | `UserRepository` |
-| 出端口（外部系统） | `{Service}Gateway` | `PaymentGateway` |
-| JPA 实体 | `{Entity}JpaEntity` | `UserJpaEntity` |
-| Spring Data 接口 | `{Entity}JpaRepository` | `UserJpaRepository` |
-| 仓库适配器 | `{Entity}RepositoryAdapter` | `UserRepositoryAdapter` |
-| 持久化映射 | `{Entity}PersistenceMapper` | `UserPersistenceMapper` |
-| Web 映射 | `{Entity}WebMapper` | `OrderWebMapper` |
-| 应用层 DTO | `{Action}{Entity}Command` / `{Entity}Dto` | `CreateOrderCommand` / `UserDto` |
-| Web 层 DTO | `{Action}{Entity}Request` / `{Entity}Response` | `CreateOrderRequest` / `UserResponse` |
-| 领域异常 | `{BusinessCondition}Exception` | `InsufficientStockException` |
-| 领域事件 | `{Entity}{Action}Event` | `OrderCreatedEvent` |
+| Entity | `{名词}` | `User`, `Order` |
+| Repository Port | `{Entity}Repository` | `UserRepository` |
+| JPA Repository | `{Entity}JpaRepository` | `UserJpaRepository` |
+| JPA Adapter | `{Entity}JpaAdapter` | `UserJpaAdapter` |
+| 入站用例 Port | `{Entity}UseCase` | `UserUseCase` |
+| Service | `{Entity}Service` | `UserService`（`{Entity}UseCase` 的具体实现，无 Impl 后缀） |
+| 请求 DTO | `Create/Update{Entity}Request` | `CreateUserRequest` |
+| 响应 DTO | `{Entity}Response` | `UserResponse` |
+| 查询 DTO | `{Entity}Query` | `UserQuery` |
+| Mapper | `{Entity}Mapper` | `UserMapper` |
 | Controller | `{Entity}Controller` | `UserController` |
+| 下游 Port | `{Service}Client` | `NotificationClient` |
+| 下游 Impl | `{Service}ClientImpl` | `NotificationClientImpl` |
+| Value Object | 业务名词 | `Email`, `Money`, `Address` |
+| ErrorCode | `{模块编号}{错误编号}` | `001001` (用户模块 001, 错误 001) |
 
 ***
 
 ## 3. Domain 层（架构核心）
 
-领域层只包含纯 Java 代码，**零框架依赖**——不引入 Spring、JPA、Kafka、Lombok。可在纯 JVM 环境毫秒级运行单元测试。
+Domain 层是架构核心。所有业务规则、业务术语、业务异常都定义在此层。此层对 Spring 的依赖限定在 §1 依赖表登记的清单内（Jakarta Persistence 注解、Spring Data 分页类型、`Assert`、`HttpStatus`）——为简化持久化与错误映射登记的务实妥协，不宣称纯领域层。
 
-### 3.1 实体（model）
+### 3.1 Entity（聚合根）
 
-- 具有唯一标识的业务对象，用**领域方法**（`changeEmail()` / `activate()` 等意图明确的方法）封装状态变更，而非贫血数据袋 + setter
-- 构造与工厂中完成不变式校验，非法状态无法被创建
-- 不含 JPA 注解——持久化映射是 infrastructure 的事（见 §5.1）
+Entity 是具有唯一标识的业务对象，应包含业务行为（方法），而非贫血数据袋。
 
-### 3.2 值对象（model）
+**关键规则：**
 
-- 非持久化 VO 首选 `record`，compact constructor 中做格式/业务校验
-- **纯计算逻辑内聚到值对象**（如 `PricingPolicy.calculateFinalPrice()`）；无自然宿主的规则计算放领域策略（`domain/service/`，见 §3.5）
-- 判断标准：同一段校验/计算出现在两处以上，就应提取为 VO
+| 规则 | 说明 |
+|------|------|
+| **`@Version` 必须** | 所有可变实体必须添加 `@Version`，防止并发更新丢失 |
+| **时间戳用 `@PrePersist` / `@PreUpdate`** | 不依赖 `@Builder.Default`（见 §7.1） |
+| **equals/hashCode 基于 id** | 未持久化实体（id 为 null）用 `getClass().hashCode()` 避免冲突 |
+| **领域方法替代 setter** | 状态变更通过 `activate()` / `deactivate()` 等意图明确的方法 |
+| **构造器保护** | `@NoArgsConstructor(access = PROTECTED)` + `@AllArgsConstructor(access = PRIVATE)`，强制通过 Builder 或工厂创建 |
+| **枚举禁止 ORDINAL** | 必须 `@Enumerated(EnumType.STRING)`（数据库可读性 + 枚举重排序安全性） |
 
-> VO 完整示例与 OO 设计约束见 `java-object-calisthenics.md`。
+> Entity 完整模板与 Lombok 注解规范见 `db-conventions.md`。
 
-### 3.3 领域事件（event）
+### 3.2 Value Object
 
-- `DomainEvent` 标记接口 + `record` 事件（`implements DomainEvent`），为 `EventPublisher` 端口提供类型安全
-- 事件携带业务事实（`OrderCreatedEvent`），不携带技术细节
+当字段有内在校验规则时，封装为 Value Object。判断标准：**如果一段校验逻辑出现在两个以上的 DTO 或方法中，就应该提取为 VO。**
 
-### 3.4 类型化业务异常（exception）
+- **使用 VO 的场景：** 有格式校验（Email、Phone）、有业务运算（Money、Percentage）、有多字段组合（Address）、在多个 DTO 间重复相同校验
+- **不使用 VO 的场景：** 简单字符串/数值、仅在单个 DTO 中使用
+- **Java 21 落地：** 非持久化 VO 首选 `record`；JPA 持久化 VO 用 `@Embeddable`
 
-- 每个业务条件一个异常类，携带**稳定错误码常量**与业务上下文（实体 id、冲突值）
-- 可选公共基类 `DomainException`（`errorCode` + message）减少样板
-- **禁止异常类爆炸之外的两个极端**：禁止裸 `RuntimeException`，也不引入全项目单一 `BusinessException` + 错误码枚举单体
+> VO 完整示例与 OO 设计约束见 `java-object-calisthenics.md` §2.3。
+
+### 3.3 Repository Port（接口）
+
+纯 Java 接口，无 Spring 注解。定义领域视角的数据访问契约。
+
+```java
+public interface {Entity}Repository {
+    {Entity} save({Entity} entity);
+    Optional<{Entity}> findById(Long id);
+    void deleteById(Long id);
+    Optional<{Entity}> findByName(String name);
+    boolean existsByName(String name);
+    Page<{Entity}> findAll(Pageable pageable);
+}
+```
+
+**命名约定：**
+- 查询方法：`findBy{Field}` / `existsBy{Field}`
+- 返回单个：`Optional<T>`，禁止返回 null
+- 返回集合：`List<T>` 或 `Page<T>`
+
+### 3.4 异常体系
+
+全项目只有一个业务异常基类 `BusinessException`（domain/common/）和一个 `ErrorCode` 枚举（domain/common/）。
 
 > 异常体系完整定义、抛出/捕获规范、全局处理见 `exception-handling.md`。
 
-### 3.5 应用服务与领域服务的边界
+### 3.5 Domain Service（按需）
 
-业务规则按「自然宿主」归属，编排与规则分离：
+当业务规则跨多个聚合或无法自然归属于单个 Entity 时，使用 Domain Service。
 
-| 归属 | 判断标准 | 位置 |
-|------|---------|------|
-| 实体方法 / 值对象 | 规则的自然宿主（操作自身状态/自身数据） | `domain/model/` |
-| 领域策略/领域服务（按需） | 纯规则计算，但不自然归属单一实体/VO（输入是跨聚合事实，如按历史订单数定阶梯折扣） | `domain/service/` |
-| 应用服务 | 编排：查事实、调端口、事务边界、发事件 | `application/service/` |
-
-**领域策略规则（`domain/service/`）：**
-
-- 纯 Java、零框架依赖（无 Spring 注解），与领域层其余部分同一铁律
-- 需要的事实由应用层查好后作为参数传入，**不注入任何端口、不做 I/O**——出现 repository/HTTP 调用即违规（那是编排，归应用层）
-- 无状态；由应用层直接实例化，或经配置类 `@Bean` 工厂方法注册为 Bean
-- 两种反面对照：规则写成应用 Service 私有方法（规则泄露、领域贫血）；`domain/service` 里放带端口注入的「服务」（破坏零依赖）
-
-**应用服务规则：** 只做编排，不包含具体业务规则；跨实体编排放 `application/service`，同层 Service 可直接协作。
+**判断标准：** 只涉及单个聚合内部状态 → Entity 方法；涉及多个聚合、需要查询外部数据、跨聚合一致性 → Domain Service。
 
 ***
 
 ## 4. Application 层
 
-应用层负责用例编排：接收 Command/Query → 调用领域对象 → 调用出端口 → 返回 DTO。**不包含业务规则**，业务规则在 Domain 层。
+Application 层负责业务编排：接收 DTO → 调用 Domain → 返回 DTO。**不包含业务规则**，业务规则在 Domain 层。
 
 > Service 写法、事务管理、DTO 映射、乐观锁处理、方法命名等完整规范见 `service-conventions.md`。
 
 **核心要点：**
+- Application Service 是 **`port/in/{Entity}UseCase` 入站端口的具体实现**（单一实现、无 Impl 后缀；接口即用例契约）
+- `@Transactional(readOnly = true)` 类级别，写操作用 `@Transactional` 覆盖
+- DTO 全部使用 `record`，请求带 Bean Validation 注解，响应不带
+- Mapper 用 `@Component` + 手动映射，不用 MapStruct
+- 禁止在事务方法内做耗时的下游调用
 
-- 入端口 `{Action}{Entity}UseCase` 接口声明系统提供的能力；应用服务 `implements` 对应 UseCase
-- 应用服务是 Spring Bean：`@Service` + `@RequiredArgsConstructor` + `@Transactional(readOnly = true)` 类级别（写操作覆盖为 `@Transactional`）
-- 只注入 `application/port/out` 接口，禁止注入任何适配器实现类
-- DTO 全部使用 `record`；请求 Command 带 Bean Validation 注解；DTO ↔ 领域对象转换用 DTO 静态工厂（`from()`）
-- 禁止在事务方法内做耗时的下游/外部调用——通过 `EventPublisher` 发布事件，由出站适配器在 `afterCommit` 后外发（见 §7.3）
+### 4.1 端口（port/in 与 port/out）
+
+应用层拥有两类端口，集中放在 `application/port/` 下（端口归内圈，见 §1 依赖规则）：
+
+**入站端口 `port/in`** —— 用例契约。Controller 及未来的 MQ Consumer、Scheduler 等入口共同依赖同一端口，保证同一用例不因入口不同而复制规则：
+
+```java
+public interface {Entity}UseCase {
+    {Entity}Response create(Create{Entity}Request request);
+    {Entity}Response findById(Long id);
+}
+```
+
+实现为 `application/{entity}/{Entity}Service`（具体 `@Service` class，见 `service-conventions.md` §1）。
+
+**出站端口 `port/out`** —— 下游能力契约，实现在 Infrastructure：
+
+```java
+public interface {ServiceName}Client {
+    boolean sendNotification({EventName}Event event);
+}
+```
+
+**规则（两类端口通用）：**
+- 方法参数使用事件对象或 DTO，禁止超过 3 个原始参数
+- 返回值反映调用结果：`boolean`（成功/失败）或 `T`（需要响应数据）
+- 方法名表达业务意图，非技术操作
+- 出站实现 `{ServiceName}ClientImpl` 归 Infrastructure 层
+
+> 下游完整实现规范见 `downstream-conventions.md`。
 
 ***
 
 ## 5. Infrastructure 层
 
-Infrastructure 层实现 `application/port/out` 定义的端口，所有技术细节（JPA、Kafka、HTTP、配置）封装在此层。
+Infrastructure 层实现 Domain 层定义的 Port 接口。所有技术细节（JPA、HTTP、配置）都封装在此层。
 
-### 5.1 持久化（两类文件 + 两类映射）
+### 5.1 Repository 实现（两类文件）
 
 ```java
-// 1. JPA 实体（技术对象，非领域模型）
-@Entity @Table(name = "…")                    // infrastructure/adapter/out/persistence/entity/
-public class {Entity}JpaEntity { … }          // @Version、@PrePersist 等落在这里
+// 1. Spring Data JPA 接口
+@Repository
+public interface {Entity}JpaRepository extends JpaRepository<{Entity}, Long> { ... }
 
-// 2. Spring Data 接口
-public interface {Entity}JpaRepository extends JpaRepository<{Entity}JpaEntity, Long> { … }
-
-// 3. 适配器 — 实现 application.port.out 的仓库端口
+// 2. Adapter — 桥接 Domain Port 到 Spring Data JPA
 @Component
-public class {Entity}RepositoryAdapter implements {Entity}Repository { … }
-
-// 4. 持久化映射 — JpaEntity ↔ 领域模型双向转换，集中一处
-public final class {Entity}PersistenceMapper { toDomain() / toEntity() }
+@RequiredArgsConstructor
+public class {Entity}JpaAdapter implements {Entity}Repository { ... }
 ```
 
-**为什么分离：** 领域模型保持零框架依赖；JPA 注解、乐观锁、审计时间戳都是 JpaEntity 的技术细节，经 PersistenceMapper 隔离。
+**为什么要两层：** `JpaRepository` 是 Spring Data 技术选型，`JpaAdapter` 隔离技术细节，Application 层只依赖 Domain 的 Port 接口。
 
-> Entity 模板、`@Version`、H2 兼容、索引策略见 `db-conventions.md`。
+### 5.2 下游服务实现
 
-### 5.2 消息与外部系统
+> 下游 HTTP 客户端实现、错误分类、弹性模式、连接池配置见 `downstream-conventions.md`。
 
-- `KafkaEventPublisher implements EventPublisher`——**必须注册 `TransactionSynchronization.afterCommit`**，只在事务提交成功后外发
-- `{Service}GatewayAdapter implements {Service}Gateway`——RestClient 调用外部 HTTP 服务
+### 5.3 Config
 
-> 下游 HTTP 客户端实现、错误分类、弹性模式见 `downstream-conventions.md`。
-
-### 5.3 配置就近原则
-
-适配器私有配置（`JpaConfig`、`KafkaConfig`、`PaymentConfig`）放在对应适配器目录的 `config/` 下就近管理；顶层 `infrastructure/config/` 仅保留跨适配器共享的全局配置（如 `SecurityConfig`）。
-
-### 5.4 入站适配器
-
-- `adapter.in/web` 只做 HTTP 协议转换：Request → UseCase 调用 → `ResponseEntity<ApiResponse<T>>`，**零业务逻辑**
-- Web 层请求/响应 DTO 在 `adapter/in/web/dto/`，与 `application/dto` 严格分开；经 `{Entity}WebMapper` 转换
-- 全局异常处理 `GlobalExceptionHandler` 在 `adapter/in/web/exception/`，Controller 不写 try-catch
-
-> URL 模式、HTTP 方法语义、状态码映射、分页约定见 `api-conventions.md`。
+> RestClient/RestTemplate Bean 配置、超时设置见 `downstream-conventions.md`。
 
 ***
 
-## 6. 测试架构
+## 6. Interfaces 层
 
-> 测试分层、包结构、命名约定见 `test-conventions.md`，契约测试见 `contract-test.md`，TDD 工作流见 `tdd-workflow.md`。
+Interfaces 层只做 HTTP 协议转换：HTTP Request → 用例端口调用（`port/in/{Entity}UseCase`）→ HTTP Response。**零业务逻辑。**
 
-```
-┌────────────────────────────────────────────────────────────┐
-│  e2e — {Entity}FlowTest                                  │
-│  @SpringBootTest + @AutoConfigureMockMvc + WireMock        │
-├────────────────────────────────────────────────────────────┤
-│  integration — {Adapter}Test                               │
-│  @SpringBootTest / @DataJpaTest + Testcontainers (MySQL)   │
-├────────────────────────────────────────────────────────────┤
-│  unit — {ClassUnderTest}Test                               │
-│  domain: 纯 JUnit | application: Mockito (no Spring ctx)   │
-└────────────────────────────────────────────────────────────┘
-```
+> URL 模式、HTTP 方法语义、状态码映射、分页约定、`@PathVariable` 校验等完整规范见 `api-conventions.md`。
+
+**核心要点：**
+- 所有端点返回 `ResponseEntity<ApiResponse<T>>`（DELETE 除外：返回 **204 No Content**，无响应体）
+- 用 `@Valid` 触发 Bean Validation，不做手动校验
+- 不做任何业务判断（if/else、业务异常抛出、数据转换）
+- 全局异常处理统一在 `GlobalExceptionHandler`（`@RestControllerAdvice`），Controller 不写 try-catch
+
+> 异常处理完整规范见 `exception-handling.md`。
 
 ***
 
@@ -267,7 +310,7 @@ public final class {Entity}PersistenceMapper { toDomain() / toEntity() }
 
 ### 7.1 审计（时间戳）
 
-`@PrePersist` / `@PreUpdate` 生命周期回调写在 **JpaEntity**（infrastructure 层），领域模型不感知：
+标准做法：`@PrePersist` / `@PreUpdate` 生命周期回调，不依赖 `@Builder.Default`、无需额外配置：
 
 ```java
 @PrePersist
@@ -277,41 +320,56 @@ protected void onCreate() { createdAt = OffsetDateTime.now(); }
 protected void onUpdate() { updatedAt = OffsetDateTime.now(); }
 ```
 
-> 仅当需要记录「谁创建/谁修改」时才引入 Spring Data JPA Auditing；纯时间戳场景不必引入。
+> 仅当需要记录「谁创建/谁修改」（auditor）时才引入 Spring Data JPA Auditing（`@CreatedDate` / `@LastModifiedDate` + `@CreatedBy` / `@LastModifiedBy` + `@EnableJpaAuditing`）；纯时间戳场景不必引入。
 
 ### 7.2 乐观锁（必须）
 
-所有可变 JpaEntity 必须添加 `@Version`。并发冲突（`OptimisticLockingFailureException`）由**适配器翻译**为领域异常（如 `OrderVersionConflictException`），不把 Spring Data 异常类型泄露到应用层。
+**所有可变实体必须添加 `@Version`：**
+
+```java
+@Version
+private Long version;
+```
+
+JPA 自动处理：更新时检查 version，不匹配抛出 `OptimisticLockingFailureException`。
 
 > Service 层乐观锁异常处理见 `service-conventions.md` §5。
 
-### 7.3 领域事件与事务一致性（推荐）
+### 7.3 Domain Event（推荐）
 
-用事件解耦副作用。**禁止在事务内外发外部消息**——事务回滚后消息已发出会造成不一致：
+用事件解耦副作用，避免在 Service 中直接调用下游：
 
 ```java
-// Application 层发布事件（事务内，仅注册意图）
-eventPublisher.publish(new {Entity}CreatedEvent(saved.getId(), …));
+// Domain 层定义事件
+public record {Entity}CreatedEvent(Long id, String name) {}
 
-// Infrastructure 出站适配器：注册 afterCommit，事务提交成功后才真正外发
-if (TransactionSynchronizationManager.isActualTransactionActive()) {
-    TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
-        @Override public void afterCommit() { doSend(event); }
-    });
-} else {
-    doSend(event);
-}
+// Application 层发布事件（事务内）
+eventPublisher.publishEvent(new {Entity}CreatedEvent(saved.getId(), saved.getName()));
+
+// Application 层监听（进程内事件 Handler 属于应用层），事务提交后执行
+@TransactionalEventListener(phase = TransactionPhase.AFTER_COMMIT)
+public void onCreated({Entity}CreatedEvent event) { client.sendNotification(event); }
 ```
 
-**好处：** Service 不依赖下游适配器；外发在事务外执行，不阻塞事务；新增副作用只需新增出站适配器/监听器（开闭原则）。
+**好处：** 下游调用在事务外执行；新增副作用只需新增 Listener（开闭原则）；监听器与下游 Port 同在 Application 层，依赖方向不变。
 
 ### 7.4 软删除（按需）
 
-软删除是持久化细节，落在 JpaEntity：`deletedAt` 字段 + `@SQLRestriction("deleted_at IS NULL")`（Hibernate 7，替代已废弃的 `@Where`）。
+```java
+@Column(name = "deleted_at")
+private OffsetDateTime deletedAt;
+
+// Hibernate 7 使用 @SQLRestriction 替代已废弃的 @Where
+@SQLRestriction("deleted_at IS NULL")
+@Entity
+public class {Entity} { ... }
+
+public void softDelete() { this.deletedAt = OffsetDateTime.now(); }
+```
 
 ### 7.5 分页安全
 
-Controller 层通过全局配置限制 Pageable 最大页面大小（`@PageableDefault` 没有 `maxPageSize` 属性）：
+Controller 应限制 Pageable 的最大页面大小 — 通过全局配置实现（`@PageableDefault` 没有 `maxPageSize` 属性）：
 
 ```yaml
 spring:
@@ -322,7 +380,7 @@ spring:
         default-page-size: 20
 ```
 
-> 分页 API 规范详见 `api-conventions.md`。
+> 分页 API 规范详见 `api-conventions.md` Pagination Conventions。
 
 ***
 
@@ -330,42 +388,41 @@ spring:
 
 | # | 反模式 | 为什么有问题 | 正确做法 |
 |---|-------|------------|---------|
-| 1 | **领域层引入框架依赖**（Spring/JPA/Lombok 注解出现在 domain） | 破坏零依赖铁律，测试被迫加载容器 | 领域层纯 Java；JPA 注解放 JpaEntity |
-| 2 | **贫血实体**：只有 getter/setter 无行为 | 业务逻辑散落应用层，实体退化为数据结构 | 用领域方法封装状态变更 |
-| 3 | **domain 与 application 双份仓库接口** | 两份签名几乎一致的接口，维护隐患 | 仓库接口只在 `application/port/out` 定义一份 |
-| 4 | **adapter.in 直接操作领域对象/出端口** | 绕过 UseCase 编排，破坏边界 | Controller 只依赖 `port.in` 接口 |
-| 5 | **Service 注入适配器实现类**（`UserRepositoryAdapter`） | 绕过端口抽象，无法替换技术实现 | 注入 `port.out` 接口 |
-| 6 | **应用层与 Web 层 DTO 混用** | 传输格式变化波及应用层，Command 沾染 HTTP 语义 | `application/dto` 与 `adapter/in/web/dto` 分开，WebMapper 转换 |
-| 7 | **映射逻辑散落各处** | 转换规则不可追溯，字段变更易漏改 | 跨技术栈转换集中在适配器 `mapper/`；应用层用 DTO 静态工厂 |
-| 8 | **事务内外发消息** | 事务回滚但消息已发出，数据/消息不一致 | 事件适配器注册 `afterCommit` 后发送 |
-| 9 | **配置类集中堆放** | 无关配置互相牵连，适配器不可插拔 | 适配器私有配置就近放置，顶层只留共享配置 |
-| 10 | **为拿计数加载全量列表**（`findByUserId(x).size()`） | 全量实体进内存，性能反模式 | 出端口提供 `countByUserId` |
-| 11 | **业务规则塞进应用服务 / 领域层放入带 I/O 的「服务」** | 规则泄露致领域贫血；或破坏 domain 零依赖铁律 | 规则优先实体/VO；无自然宿主的规则放 `domain/service` 纯策略（事实由应用层传入）；编排归 `application/service` |
-| 12 | **枚举用 ORDINAL 持久化** | 数据库值无意义，枚举重排序导致数据错乱 | JpaEntity 必须 `@Enumerated(EnumType.STRING)` |
-| 13 | **skip `@Version`** | 并发更新丢失数据 | 所有可变 JpaEntity 必须 `@Version` |
-| 14 | **字段注入 `@Autowired`** | 隐藏依赖、难以测试 | 构造器注入 `@RequiredArgsConstructor` |
-| 15 | **裸 `Optional.get()` / 返回 null 表示不存在** | 无业务语义，NPE 风险 | 出端口返回 `Optional<T>`；应用层 `orElseThrow` 领域异常 |
+| 1 | **贫血 Entity**：只有 getter/setter 无行为 | 业务逻辑散落在 Service，Entity 退化为数据结构 | 用领域方法封装状态变更 |
+| 2 | **Controller 包含业务逻辑** | 违反单一职责，难以测试 | Controller 只做 HTTP↔Java 转换 |
+| 3 | **Service 直接注入 JpaRepository** | 绕过 Domain Port，破坏六边形架构 | 注入 Domain Repository 接口 |
+| 4 | **事务内做耗时下游调用** | 持有数据库连接和事务锁，影响性能和一致性 | 用 Domain Event + `@TransactionalEventListener(AFTER_COMMIT)` |
+| 5 | **ErrorCode 单体枚举无限膨胀** | 所有模块的错误码混在一起，难以维护 | 按模块编号分段：`{模块号}{序号}` |
+| 6 | **GlobalExceptionHandler 硬编码实体错误码** | 新增实体后，`DataIntegrityViolation` 处理会返回错误实体的错误码 | 通用错误用通用 ErrorCode |
+| 7 | **skip `@Version`** | 并发更新丢失数据 | 所有可变实体必须 `@Version` |
+| 8 | **枚举用 ORDINAL 持久化** | 数据库值无意义，枚举重排序导致数据错乱 | 必须用 `@Enumerated(STRING)` |
+| 9 | **字段注入 `@Autowired`** | 隐藏依赖、难以测试 | 构造器注入 `@RequiredArgsConstructor` |
+| 10 | **下游 Client 方法超过 3 个原始参数** | 可读性差，参数顺序易出错 | 封装为事件对象或 DTO |
+| 11 | **密码/加密等策略分散在多处** | 策略不一致，改一处漏一处 | 统一在 Mapper 或 Domain Service 中处理 |
+| 12 | **Mapper 返回 Entity** | 泄露 Domain 对象到上层 | Mapper 只做 Entity ↔ DTO 转换 |
+| 13 | **Repository 返回 DTO** | Repository 是 Domain 层组件，不应知道 DTO | Repository 只操作 Entity |
+| 14 | **用 `@Builder.Default` 设置时间戳** | 只在使用 Builder 时生效，其他创建方式会丢失默认值 | 用 `@PrePersist` / JPA Auditing |
 
 > 判空专题的坏味道编号（NC-001~NC-014，可工具扫描）与改造执行流程见 `null-check-governance.md`。
 
 ***
 
-## 9. 测试包结构（src/test/java 同构）
+## 9. 测试架构
+
+> 测试分层、包结构、命名约定、数据隔离等完整规范见 `test-conventions.md` 和 `integration-test-guide.md`。
 
 ```
-src/test/java/{base-package}/
-├── unit/                         # 纯逻辑测试，零容器
-│   ├── domain/                   # 纯 JUnit + AssertJ
-│   └── application/              # Mockito mock 出端口
-├── integration/                  # 适配器集成测试
-│   └── {Entity}RepositoryAdapterTest.java   # Testcontainers MySQL
-├── e2e/                          # 端到端测试
-│   └── {Entity}FlowTest.java   # MockMvc + WireMock
-├── contract/                     # 契约测试（API 层增强）
-└── support/                      # 共享测试工具（mocks、json、sql）
+┌─────────────────────────────────────────────────────────────────┐
+│  API Test (Integration) — {Entity}ApiTests extends BaseApiTest   │
+│  Spring Boot RANDOM_PORT + WebTestClient + H2 + WireMock        │
+├─────────────────────────────────────────────────────────────────┤
+│  Contract Test — {Entity}ContractTest                            │
+│  Spring Cloud Contract + MockMvc + RestAssuredMockMvc           │
+├─────────────────────────────────────────────────────────────────┤
+│  Unit Test — {ClassUnderTest}Test                                │
+│  JUnit 5 + Mockito (no Spring Context)                          │
+└─────────────────────────────────────────────────────────────────┘
 ```
-
-> 完整规范见 `test-conventions.md`。
 
 ***
 
@@ -373,43 +430,30 @@ src/test/java/{base-package}/
 
 以 `{Entity} = Order` 为例：
 
-**Phase 1 — Domain（先建领域模型与契约）**
-- [ ] `domain/model/Order.java` — 实体 + 领域方法 + 不变式
-- [ ] `domain/model/OrderId.java` 等值对象（按需）
-- [ ] `domain/event/OrderCreatedEvent.java`（按需）
-- [ ] `domain/exception/OrderNotFoundException.java` 等类型化异常
+**Phase 1 — Domain（先定义契约）**
+- [ ] `domain/order/Order.java` — Entity + `@Version` + 领域方法
+- [ ] `domain/order/OrderStatus.java` — 状态枚举
+- [ ] `domain/order/OrderRepository.java` — Port 接口
+- [ ] `domain/common/ErrorCode.java` — 追加 Order 错误码
 
-**Phase 2 — Application（定义端口与用例）**
-- [ ] `application/port/in/CreateOrderUseCase.java` 等入端口
-- [ ] `application/port/out/OrderRepository.java`（仓库接口唯一定义处）
-- [ ] `application/dto/CreateOrderCommand.java` + `OrderDto.java`
-- [ ] `application/service/OrderService.java`
-
-**Phase 3 — Infrastructure（实现适配器）**
-- [ ] `infrastructure/adapter/out/persistence/entity/OrderJpaEntity.java`
-- [ ] `infrastructure/adapter/out/persistence/repository/OrderJpaRepository.java`
-- [ ] `infrastructure/adapter/out/persistence/mapper/OrderPersistenceMapper.java`
-- [ ] `infrastructure/adapter/out/persistence/adapter/OrderRepositoryAdapter.java`
+**Phase 2 — Infrastructure（实现技术细节）**
+- [ ] `infrastructure/persistence/OrderJpaRepository.java`
+- [ ] `infrastructure/persistence/OrderJpaAdapter.java`
 - [ ] `db/migration/V{N}__create_orders_table.sql` — Flyway
 
-**Phase 4 — Web（暴露 HTTP）**
-- [ ] `infrastructure/adapter/in/web/dto/CreateOrderRequest.java` + `OrderResponse.java`
-- [ ] `infrastructure/adapter/in/web/mapper/OrderWebMapper.java`
-- [ ] `infrastructure/adapter/in/web/controller/OrderController.java`
+**Phase 3 — Application（编排业务）**
+- [ ] `application/order/dto/CreateOrderRequest.java` + `UpdateOrderRequest.java` + `OrderResponse.java`
+- [ ] `application/order/mapper/OrderMapper.java`
+- [ ] `application/port/in/OrderUseCase.java` — 入站用例 Port 接口
+- [ ] `application/order/OrderService.java`（实现 OrderUseCase）
+
+**Phase 4 — Interfaces（暴露 HTTP）**
+- [ ] `interfaces/order/OrderController.java`
 
 **Phase 5 — Test**
-- [ ] `unit/domain/` + `unit/application/OrderServiceTest.java` — 单元测试
-- [ ] `integration/OrderRepositoryAdapterTest.java` — Testcontainers
-- [ ] `e2e/OrderFlowTest.java` — MockMvc + WireMock + JSON fixtures + @Sql
-- [ ] `contract/` — Spring Cloud Contract（按需）
-
-***
-
-## 11. 多模块演进（进阶）
-
-小型项目以单模块结构起步；当模块间出现编译瓶颈、或需要用编译期约束强制领域层零依赖时，演进为 Maven 多模块：`domain`（零框架依赖）→ `application`（仅注解依赖）→ `infrastructure`（Spring Boot）→ `bootstrap`（聚合启动）。
-
-> 多模块完整结构、POM 模板与包扫描配置见设计指南第十章。
+- [ ] `unit/OrderServiceTest.java` + `unit/OrderMapperTest.java` — 单元测试
+- [ ] `integration/OrderApiTests.java` + JSON fixtures + @Sql seed data
+- [ ] `contracts/orders/` — Spring Cloud Contract
 
 ***
 
@@ -424,13 +468,14 @@ src/test/java/{base-package}/
 | 参数校验规范 | `validation.md` |
 | 判空治理（NC 规则与改造执行） | `null-check-governance.md` |
 | Java 编码规范 | `java-coding-standard.md` |
-| SOLID 与迪米特法则 | `java-solid-lod.md` |
 | 对象健身操 | `java-object-calisthenics.md` |
+| SOLID 与迪米特法则 | `java-solid-lod.md` |
 | 日志规范 | `logging.md` |
 | 数据库规范 | `db-conventions.md` |
 | 数据库迁移 | `db-migration.md` |
 | 下游集成规范 | `downstream-conventions.md` |
 | 测试规范总则 | `test-conventions.md` |
+| API Test 指南 | `integration-test-guide.md` |
 | 契约测试 | `contract-test.md` |
 | TDD 工作流 | `tdd-workflow.md` |
 | Code Review | `code-review.md` |

@@ -1,10 +1,8 @@
 ---
 paths:
-  - "**/*.java"
+- '**/*.java'
 ---
 # 参数校验规范（声明式 + 命令式）
-
-**版本：** 1.7（2026-08-22 通用化：项目标识符（UseCaseProperties/StepDefinition 案例指称）参数化为 `{Feature}` 占位符；§2.10 框注与规则通用化（无 i18n 需求的项目不强制）、信封表述统一 `errors[]` 标准结构；NullAway「已接入」改「推荐接入」；项目选型迁至项目 CLAUDE.md「规范适配」段。此前 1.6：§4 注解来源表纠错（`@CheckForNull` 非 jakarta）；§2.8 五事实表补「与 `@Valid` 正交」）
 
 **适用范围：** JDK 21 + Spring Boot 4.0 + Jakarta Validation 3.1
 
@@ -80,7 +78,7 @@ public record McpProperties(
 | 层 | 验证方式 | 验证内容 |
 |----|---------|---------|
 | Controller | `@Valid` / `@Validated` | 格式验证（非空、长度、格式、正则） |
-| Service | `@Validated` + Bean Validation；依赖外部状态的语义校验用 `if + 领域异常` | 业务验证（存在性、状态、权限） |
+| Service | `@Validated` + Bean Validation；依赖外部状态的语义校验用 `if + BusinessException` | 业务验证（存在性、状态、权限） |
 | Entity | `@PrePersist` / `@PreUpdate` | 不变式（数据一致性约束） |
 | Configuration | `@ConfigurationProperties` + `@Validated` | 配置属性约束（必填、范围、格式），启动时 Fail Fast |
 
@@ -93,7 +91,7 @@ public record McpProperties(
 | `@ConfigurationProperties` 类/record | `@Validated` + 字段注解 | Spring 绑定后自动校验，启动 Fail Fast |
 | DTO / Request / Response record | 字段 Bean Validation 注解 | Controller `@Valid` 自动触发 |
 | Service 方法参数（Bean 类型） | `@Validated`（类级）+ `@Valid`（参数） | 框架 AOP 代理自动校验 |
-| Service 用例中的语义校验（唯一性、存在性、状态前置条件 — 需查库或下游） | 用例代码 `if + 领域异常`（见 `exception-handling.md` §4.2） | 语义校验依赖外部状态，注解约束必须自包含、无副作用；业务拒绝抛类型化领域异常（4xx），区别于编程契约违反（`IllegalArgumentException` → 500） |
+| Service 用例中的语义校验（唯一性、存在性、状态前置条件 — 需查库或下游） | 用例代码 `if + BusinessException`（见 `exception-handling.md` §4.2） | 语义校验依赖外部状态，注解约束必须自包含、无副作用；业务拒绝抛 `BusinessException`（4xx），区别于编程契约违反（`IllegalArgumentException` → 500） |
 | Domain Entity / Value Object | `Assert` / `Objects.requireNonNull` | 非 Spring 管理，Bean Validation 不触发 |
 | 内部不变式 / 后置条件 | `assert` 或 `Assert.state` | 代码内部逻辑假设 |
 
@@ -471,39 +469,44 @@ public class {Feature}Properties {
 | **嵌套 `@Valid`** | 嵌套配置类（如 `Pool`）字段必须加 `@Valid`，否则嵌套属性不会被级联验证 |
 | **启动失败 = Fail Fast** | 校验失败时抛出 `ConstraintViolationException`，应用上下文初始化失败、拒绝启动。这是期望行为 —— 宁可启动失败也不带病运行 |
 | **敏感字段脱敏** | `password`、`secret`、`token` 等字段加 `@ToString.Exclude`，防止 `@Data` 生成的 `toString()` 泄露到日志 |
-| **默认值与验证不冲突** | 有默认值的字段（如 `port = 22`）仍可加验证注解；验证针对**绑定后的最终值**，默认值也必须满足约束 |
-| **`@ConstructorBinding` 按需标注** | 构造器绑定对 record 始终生效；普通类**单一构造器**自 Boot 3 起隐式构造器绑定，注解可省略；仅存在**多个构造器**（如紧凑构造器 + 便捷构造器并存）时才需显式指定绑定构造器 |
+| **默认值与验证不冲突** | 有默认值的字段（如 `port = 22`）仍可加验证注解；验证针对**绑定后的最终值**，默认值也必须满足约束。record / 构造器绑定场景的默认值用 `@DefaultValue`，见下节 |
 
-#### `@DefaultValue` 默认值（消灭可空的源头手段）
+#### 构造器绑定的默认值：`@DefaultValue`
 
-**机制六事实：**
-
-| 事实 | 说明 |
-|------|------|
-| **Spring Boot 专属 + 构造器绑定专属** | `@DefaultValue`（`org.springframework.boot.context.properties.bind`）的 `@Target` 为 `PARAMETER`，只被构造器绑定（record / 不可变类）的 `ValueObjectBinder` 消费——**setter 绑定的 `@Data` 类不支持**，等价物是字段初始化器（`private List<X> x = List.of();`）；也管不到 `@Value` 注入（其默认值语法是 `${key:default}`） |
-| **缺失时代入缺省而非 null** | `@DefaultValue("true")` 的字符串值经 ConversionService 转为目标类型；无参 `@DefaultValue` 为「空」语义——集合/Map/数组 → **空集合**，聚合类型 → **递归绑定空实例**（嵌套组件的 `@DefaultValue` 继续生效） |
-| **默认值也参与校验** | 默认值代入发生在校验之前，`@Validated` 校验的是兜底后的最终值——默认值自身必须满足约束注解 |
-| **集合形式与显式配置边界** | 集合默认值可用数组形式 `@DefaultValue({"a", "b"})` 或逗号分隔字符串；**显式配置（含空串）优先于默认值**——仅当属性完全缺失时才代入缺省 |
-| **不支持占位符解析** | 值必须是常量字符串，不能写 `${...}` 引用其他属性/环境变量；需占位符默认值时用 `@Value("${key:default}")`（零散项）或 `application.yml` 占位符 `${ENV:default}`（见 `null-check-governance.md` §10） |
-| **与 `@Valid` 正交** | 无值形式 `@DefaultValue` 保证嵌套对象绑定非 null 实例，`@Valid` 负责级联校验其内部约束——两者各司其职，无值形式不能替代 `@Valid` |
+setter 绑定（JavaBean 风格）的默认值用字段初始化（如上例 `maxTotal = 8`）；**record / 构造器绑定没有字段初始化器的位置**，默认值必须通过 `@DefaultValue`（`org.springframework.boot.context.properties.bind.DefaultValue`）标注在**构造器参数**上：
 
 ```java
 @Validated
-@ConfigurationProperties(prefix = "{feature}")
+@ConfigurationProperties("app.{feature}")
 public record {Feature}Properties(
-        @DefaultValue List<@NotNull @Valid {Feature}Definition> definitions,   // 缺省 → 空集合，消费方直接 for-each
-        @DefaultValue Map<String, @Min(100) @Max(599) Integer> errorMappings,
-        @DefaultValue("true") boolean enabled,                                 // primitive，类型上不可空
-        @DefaultValue Trace trace) {                                           // 缺省 → 递归空实例
-    ...
+
+        @NotBlank
+        String host,                            // 关键配置：缺失应启动失败，不给默认值
+
+        @DefaultValue("30") @Positive
+        int timeoutSeconds,                     // 有合理默认：缺省时绑定 30，可用基本类型
+
+        @DefaultValue("http://localhost:3000")
+        List<@NotBlank String> allowedOrigins,  // 集合默认值，value 为 String[]
+
+        @Valid @DefaultValue
+        Pool pool) {                            // 无值形式：嵌套对象始终绑定非空实例
+
+    public record Pool(@Min(1) int maxTotal) { }
 }
 ```
 
-**选型直觉（与跨框架共识一致）：**
+**使用规则与限制：**
 
-- **缺失即错误的必填项**（host、credential、URL 等环境相关值）→ **不给默认**，`@NotBlank` 系约束 fail-fast——给默认值是反模式：忘了配生产值会静默连上默认地址
-- **缺失有合理缺省语义的可选项** → `@DefaultValue` / 字段初始化器，让 null 从源头不存在（消费方零判空；这是判空治理「减量」目标成本最低的一手，见 `null-check-governance.md` §9；Java/Spring 各层的完整默认值手段目录见该文件 §10）
-- **禁止用 `@Value("${key:default}")` 在各注入点散落默认值**——同一 key 的默认值多处定义必然漂移；默认值集中声明在类型化配置类（NC-014 反散落 `@Value` 的延伸）
+| 规则 | 说明 |
+|------|------|
+| **仅构造器参数** | `@Target` 仅为 `PARAMETER`；setter 绑定场景改用字段初始化 |
+| **仅属性键完全缺失时生效** | `Environment` 中存在该键——即使值为空（如 YAML 写 `timeout-seconds:` 后无内容）——绑定空值而非默认值。默认值是「缺省兜底」不是「空值兜底」（对比：`@RequestParam(defaultValue=...)` 对空串参数也生效） |
+| **不支持占位符** | 值必须是常量，不能写 `${...}`；需占位符默认值时改用 `@Value("${x:default}")` 或 yml 占位符 |
+| **默认值自身须过校验** | `@Validated` 校验的是默认值转换**之后**的结果（如 `"30"` 须满足 `@Positive`）；默认值转换失败同样在启动期 fail-fast |
+| **与 `@Valid` 正交** | 无值形式保证嵌套对象非 null，`@Valid` 负责级联校验其内部约束，两者各司其职 |
+
+**选型纪律：** 配置项「必须有值且有合理默认」→ `@DefaultValue` / 字段初始化；「可选、缺失有业务含义」→ 保持可空并在使用处处理；「关键配置」→ 不给默认值，缺失即 fail-fast。禁止用默认值掩盖关键配置缺失——那会把配置错误变成静默的错误行为。
 
 #### Hibernate Validator Duration 约束注解
 
@@ -588,7 +591,8 @@ app:
 
 > **元数据通道 ≠ 校验通道：** `spring-boot-configuration-processor`、`@NestedConfigurationProperty`、`@DeprecatedConfigurationProperty` 只在**编译期**生成元数据，服务 IDE 补全与弃用告警，「对实际绑定过程无影响」——`@NestedConfigurationProperty` **不能**触发嵌套校验（须 `@Valid`），处理器缺失也**不会**导致校验失效（只丢 IDE 体验）。
 
-> **校验失败行为：** 校验发生在 bean 初始化期，违例先抛 `BindValidationException`（含 `ValidationErrors` 明细），再由 `ConfigurationPropertiesBindingPostProcessor` 统一包装为 `ConfigurationPropertiesBindException`——绑定失败（类型转换错误等）的 cause 为 `BindException`，校验失败的 cause 为 `BindValidationException`（Boot 4.1.0 字节码实证）。FailureAnalyzer 输出 `Property`（实际键名）+ `Origin`（来源文件与行列号）+ `Reason`——排错第一落点是 `Origin`。
+> **校验失败行为：** 校验发生在 bean 初始化期，违例包装为 `ConfigurationPropertiesBindException`，FailureAnalyzer 输出 `Property`（实际键名）+ `Origin`（来源文件与行列号）+ `Reason`——排错第一落点是 `Origin`。
+
 
 ### 2.9 声明式校验最佳实践
 
@@ -638,11 +642,9 @@ public void createUser(@Valid UserCreateDTO dto) { ... }
 
 > **全局异常处理：** Bean Validation 校验失败后的异常处理（`MethodArgumentNotValidException`、`ConstraintViolationException` 等 → HTTP 响应映射）完整规范见 `exception-handling.md` §6.2。
 
-### 2.10 错误消息外化管理（按需启用）
+### 2.10 错误消息外化管理
 
-> **按需启用：** 本节是引入 i18n / 消息外化需求时的规范——无国际化需求的项目（消息用本地化字面量）不强制消息键三段式；各项目的启用状态记录于项目 `CLAUDE.md`「规范适配」段。
-
-注解的 `message` 支持三类占位符：注解属性名（`{min}`/`{max}`）、`{validatedValue}`（被拒值）、`${...}` EL 表达式。硬编码消息会耦合文案与代码、无法国际化；启用外化后**注解里只写消息键**：
+注解的 `message` 支持三类占位符：注解属性名（`{min}`/`{max}`）、`{validatedValue}`（被拒值）、`${...}` EL 表达式。硬编码消息会耦合文案与代码、无法国际化，**注解里只写消息键**：
 
 ```java
 // GOOD — 消息键三段式：<域>.<字段>.<约束>
@@ -658,9 +660,9 @@ user.username.notBlank=用户名不能为空
 user.username.size=用户名长度不能超过 {max} 个字符
 ```
 
-**规则（启用后）：**
+**规则：**
 - 消息键用 `<域>.<字段>.<约束>` 三段式；对外 API 的错误定位依赖 `ApiResponse.errors[]` 的 `field` 与机器可读错误码（`api-conventions.md`），**不依赖消息文本**
-- 改造存量代码时，散落的本地化字面量消息（NC-010，见 `null-check-governance.md` §3）统一收敛到资源文件
+- 改造存量代码时，散落的中文字面量消息（NC-010）统一收敛到资源文件
 
 ### 2.11 校验行为调优
 
@@ -689,12 +691,12 @@ public interface OrderedChecks {}
 
 > 当场景不受 Spring 管理（Domain Entity、Value Object、内部逻辑）时，使用命令式校验。以下规范适用于这些场景。
 
-> **边界说明 — Service 层的语义校验：** Service 用例中还有一类显式代码校验——依赖外部状态的语义校验（唯一性、存在性、状态前置条件），它不适用上述「是否被 Spring 管理」的判断标准，产物是类型化领域异常（业务拒绝 → 4xx），而非本节的契约异常（`IllegalArgumentException` → 500 兜底）。写法见 `exception-handling.md` §4.2：
+> **边界说明 — Service 层的语义校验：** Service 用例中还有一类显式代码校验——依赖外部状态的语义校验（唯一性、存在性、状态前置条件），它不适用上述「是否被 Spring 管理」的判断标准，产物是 `BusinessException`（业务拒绝 → 4xx），而非本节的契约异常（`IllegalArgumentException` → 500 兜底）。写法见 `exception-handling.md` §4.2：
 >
 > ```java
 > // 语义校验：需查库才能判断，写在该业务用例的 Service 方法中
 > if ({entity}Repository.existsByName(request.name())) {
->     throw new {Entity}AlreadyExistsException(request.name());
+>     throw new BusinessException(ErrorCode.{ENTITY}_ALREADY_EXISTS, request.name());
 > }
 > ```
 >
@@ -806,12 +808,12 @@ public class BankAccount {
 
 | 注解 | 来源 | 用途 |
 |------|------|------|
-| `@Nonnull` / `@Nullable` | `jakarta.annotation` (Jakarta EE 11) | 应用代码标准注解（SB4 仍可用） |
+| `@Nonnull` / `@Nullable` | `jakarta.annotation` (Jakarta EE 11) | 应用代码可用（SB4 仍可用） |
 | `@Nullable` / `@NullMarked` | `org.jspecify.annotations` (JSpecify) | **SB4 框架首选**，见下方 JSpecify 小节 |
 | `@NonNull` | `lombok` | Lombok 项目使用（见 `java-coding-standard.md` §5.2） |
 
 > **注意：** `@CheckForNull` 不属于 `jakarta.annotation`（Jakarta EE 11 仅含 `@Nonnull`/`@Nullable`），它来自 SpotBugs / JSR-305（`edu.umd.cs.findbugs.annotations`），禁止新引入。
-
+>
 > **注意：** Spring Boot 4 基于 Jakarta EE 11，`javax.*` 工件已完全移除（非 deprecated）。应用代码统一使用 `jakarta.annotation`，禁止使用旧版 `javax.annotation`。
 
 #### JSpecify null-safety（SB4 推荐）
@@ -837,7 +839,7 @@ public class OrderService {
 
 **关键规则：**
 - `@NullMarked` 标注在包（`package-info.java`）或类上，范围内所有类型默认 non-null，仅需为可空处加 `@Nullable`
-- 搭配 NullAway 等 null checker 可在编译期强制检查（推荐接入，集成与代码形态约定见 `java-coding-standard.md` §4.2）
+- 搭配 null checker（如 Checker Framework）或 Kotlin 可在编译期发现潜在 NPE
 - **Actuator endpoint 参数禁止使用 `org.springframework.lang.Nullable`**，必须改用 `org.jspecify.annotations.Nullable`（SB4 已移除对前者的支持）
 
 **强制要求：** 校验逻辑必须与注解声明的契约保持一致。
@@ -883,7 +885,7 @@ void updateUser_InvalidAge_ShouldThrowException(int invalidAge) {
 
 - [ ] DTO / `@ConfigurationProperties` 字段是否用 Bean Validation 注解（而非手动 `Assert`）？
 - [ ] `@ConfigurationProperties` 类是否加了 `@Validated`？嵌套配置是否加了 `@Valid`？
-- [ ] record / 构造器绑定配置类的默认值是否用 `@DefaultValue`（而非字段初始化）？关键配置是否未滥用默认值？（§2.8）
+- [ ] record / 构造器绑定配置类的默认值是否用 `@DefaultValue`（而非字段初始化）？关键配置是否未滥用默认值？
 - [ ] Controller 是否用 `@Valid` / `@Validated` 触发验证，而非手动校验？
 - [ ] 验证注解是否优先加在 Bean 字段上，而非方法参数上？
 - [ ] 嵌套对象是否加了 `@Valid` 级联验证？

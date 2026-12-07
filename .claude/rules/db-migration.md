@@ -1,18 +1,14 @@
 ---
 paths:
-  - "**/*.sql"
-  - "**/infrastructure/**/*.java"
-  - "**/application*.yml"
-  - "**/application*.yaml"
-  - "**/application*.properties"
+- '**/*.sql'
+- '**/infrastructure/**/*.java'
+- '**/*.yml'
+- '**/*.yaml'
+- '**/*.properties'
 ---
 # DB Migration Guide
 
-**版本：** 1.1（2026-08-19 修订：触发面收窄；标注适用边界）
-
 > **职责边界：** 本文件定义 Flyway 迁移文件的目录结构、版本编号、回滚策略、数据迁移模式。Entity 映射规则与 H2 兼容性见 `db-conventions.md`。
->
-> **适用边界：** 本文件在项目引入持久层（Flyway + MySQL）后生效；未引入持久层的项目本章暂不适用，引入时按本章执行。
 
 ***
 

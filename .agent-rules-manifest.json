@@ -1,0 +1,25 @@
+{
+  "target": "claude",
+  "arch": "hexagonal-usecase",
+  "files": {
+    ".claude/rules/api-conventions.md": "179d436bb2abec69535362dd52aafdfc0e6d46a1aa4e9d15b9eb6cd43e6c8f3b",
+    ".claude/rules/architecture.md": "9f660352703c0b99204a0945c74cb42748f23983efbbbcfee12c1e2fd779f504",
+    ".claude/rules/code-review.md": "1f0219ba8a6704ee6ab0e03d38f600cbae3ad8ba112e9905389bae7607286d2f",
+    ".claude/rules/contract-test.md": "3ec9bd214d2f14d3a217cba9a5e19d6449c30eb79104e4da2ea4f2e4a9b206b4",
+    ".claude/rules/db-conventions.md": "ee452baf3dfe008b852217ad7059ddc4157340b254ff2f56425edf5acb4ae0fc",
+    ".claude/rules/db-migration.md": "c3007d289101a08bc8cf50a71a2991188cd5af06fb66aa5190cc674d039b54de",
+    ".claude/rules/downstream-conventions.md": "9f7decf66debdf35018cf808e3eaff716b4ec98b08b92e004126b050005527f2",
+    ".claude/rules/exception-handling.md": "1b2eb2619894098ab5ee9eb0889707f59dee883b7fab922ead515c36086ebc96",
+    ".claude/rules/integration-test-guide.md": "a5e8d3678ea666e4a274947c01f60d30b3464ca10bf00c6228151015a006ee61",
+    ".claude/rules/java-coding-standard.md": "4ed519fa9bc6eab149826635944084b5d38d7fa33434edc6286882eab2a74be8",
+    ".claude/rules/java-object-calisthenics.md": "8cf116ef0ca7e80f89067920d8a35b06288abbce579c6303e710f13995bd2e0a",
+    ".claude/rules/java-solid-lod.md": "e5add21cd253632fc73bc7b44c7f2a328ada3a401bfbd09e4263f3fd91dd05e9",
+    ".claude/rules/logging.md": "7a9cc6c81fdded029763cfac20142d79cb5b5eae9e0109940e138c529dc77197",
+    ".claude/rules/null-check-governance.md": "26da16bcecc111ecec58186727d079d35dbee1f2181c512d9bf563f436768c58",
+    ".claude/rules/service-conventions.md": "32f624805fcb6636543bb40ecfbaaaf5ef373c085ebeeb2a962099ae1a924838",
+    ".claude/rules/tdd-workflow.md": "7bcb219991dcf6e2fbef983710cfe2ba1f030e149765fa1de40fcabdb96925a6",
+    ".claude/rules/tech-stack.md": "a204e0a06c73cc631fb5f6aa5ea22194c0b73ac272afd4787587fab8f371e158",
+    ".claude/rules/test-conventions.md": "4ada78577fd78dbb82bb800f264c7ad58cdd83a0a16ea91cdd14c6f60cea3c6f",
+    ".claude/rules/validation.md": "bbb85d2166ec42c48779b32d813b6291c20a935fc6f67876362dee2cfe0ad632"
+  }
+}

@@ -1,10 +1,10 @@
 ---
 paths:
-  - "**/*.java"
+- '**/*.java'
 ---
 # Java SOLID 与迪米特法则（LoD）
 
-**版本：** 1.2（2026-08-22 修订：§2.3 接口契约条目补 exception-handling.md §2.1 业务异常模式选型指针）
+**版本：** 1.1
 **生效日期：** 2026-08-19
 **来源：** Robert C. Martin 整理的 SOLID 原则（SRP/OCP/LSP/ISP/DIP）；Ian Holland 提出的迪米特法则（Law of Demeter）
 **适用范围：** 所有基于 Java 21+ 的后端项目（含 Spring Boot 4.0+）
@@ -97,7 +97,7 @@ public class PaymentRouter {
 
     public Receipt pay(String channel, Money amount) {
         PaymentStrategy strategy = Optional.ofNullable(strategies.get(channel))
-                .orElseThrow(() -> new UnsupportedPaymentChannelException(channel));
+                .orElseThrow(() -> new BusinessException(ErrorCode.PAYMENT_CHANNEL_UNSUPPORTED));
         return strategy.pay(amount);
     }
 }
@@ -116,7 +116,7 @@ public class PaymentRouter {
 3. **接口契约（强制部分）** —— 实现类必须满足接口声明的契约：
    - 不得强化前置条件（接口说接受任意正数，实现不能只接受偶数）
    - 不得弱化后置条件（接口承诺非空返回，实现不能返回 null / 空）
-   - 不得抛出接口未声明的异常类型（业务错误用类型化领域异常：`domain/exception/` + `CODE` 常量，见 `exception-handling.md` §3；两种表达模式的选型判据见该文件 §2.1）
+   - 不得抛出接口未声明的异常类型（业务错误统一 `BusinessException` + `ErrorCode`，见 exception-handling.md；两种表达模式的选型判据见该文件 §2.1）
    - 不得对「不需要的能力」抛出 `UnsupportedOperationException` —— 那是 ISP 问题（§2.4），应拆接口
 
 ```java
@@ -143,7 +143,7 @@ sealed interface Shape permits RectangleShape, SquareShape { int area(); }
 | Repository Port | 按聚合各自定义（`{Entity}Repository`），禁止合并为 `CrudPort` 大接口强迫所有聚合实现用不到的方法 |
 | 下游 Client Port | 按下游服务能力拆分（`NotificationClient` / `PaymentClient`），禁止一个 `{Vendor}Client` 塞入全部调用 |
 | 角色接口 | 一个类对多种调用方暴露不同能力时，按调用方角色定义窄接口（如 `Priceable` / `Cancelable`），而非一个大接口 |
-| 抽接口的时机 | 默认具体 class；仅多实现 / 策略 / Port-Adapter 场景抽接口（呼应 service-conventions.md 与 architecture.md §1） |
+| 抽接口的时机 | 入站用例抽 `port/in/{Entity}UseCase`；出站能力抽 Domain Port / `port/out`；其余默认具体 class（呼应 service-conventions.md 与 architecture.md §4.1） |
 
 ```java
 // BAD: 胖接口 —— 只读的报表实现被迫空实现写方法
@@ -154,7 +154,7 @@ public interface UserQueryPort { Optional<User> findById(Long id); }
 public interface UserCommandPort { User save(User u); }
 ```
 
-**注意：** ISP 不是「接口越多越好」。单实现 + 单调用方的接口是过度设计，与「默认具体 class」约定冲突时以后者为准。
+**注意：** ISP 不是「接口越多越好」。除已约定的入站/出站端口外，单实现 + 单调用方的接口仍是过度设计，与「默认具体 class」约定冲突时以后者为准。
 
 ### 2.5 DIP 依赖倒置（强制）
 
@@ -164,8 +164,8 @@ public interface UserCommandPort { User save(User u); }
 
 | 规则 | 级别 |
 |------|------|
-| Application / Domain 只依赖 Domain 层的 Port 接口（`{Entity}Repository`、`{Service}Client`） | **强制** —— 禁止注入 `JpaRepository`、禁止注入 `RestClient` / `WebClient` 等技术类 |
-| Port 接口定义在 Domain 层，实现在 Infrastructure 层 | **强制** —— 依赖方向恒指向 Domain |
+| 入口（Controller）依赖 application 的 `port/in` 用例端口；Service 依赖 Domain Port 与 `port/out`，禁止注入 `JpaRepository`、`RestClient` / `WebClient` 等技术类 | **强制** —— 依赖方向恒指向内圈 |
+| Port 接口定义在内圈（仓储 Port 在 Domain、下游 Port 在 `application/port/out`），实现在 Infrastructure 层 | **强制** —— 依赖方向恒指向内圈 |
 | 依赖通过构造器注入（`@RequiredArgsConstructor`） | **强制** —— 禁止字段 `@Autowired`、禁止 `new` 具体实现 |
 | 类内部依赖具体工具类（`ObjectMapper`、JDK 工具） | 不受限 —— DIP 管的是「可替换的实现」，不是一切依赖 |
 
@@ -233,7 +233,7 @@ public Money freight() {
 
 ## 3. 功能分配决策表
 
-新增一段逻辑时，按此表自上而下找到第一个匹配的位置（与 architecture.md §3.6、§8 一致）：
+新增一段逻辑时，按此表自上而下找到第一个匹配的位置（与 architecture.md §3.5、§8 一致）：
 
 | 逻辑特征 | 归属 | 依据原则 |
 |---------|------|---------|
@@ -256,6 +256,6 @@ public Money freight() {
 | §2.1 SRP | 健身操 §2.7 保持实体小巧（尺寸信号）、§2.8 字段分组信号；architecture.md §8 反模式 #2 |
 | §2.2 OCP | architecture.md §7.3 Domain Event；健身操 §2.2 不用 else（分支下沉手法） |
 | §2.3 LSP | validation.md（契约编程：前置/后置条件）；exception-handling.md（异常统一） |
-| §2.4 ISP | architecture.md §3.3 Repository Port 按聚合定义；service-conventions.md「默认具体 class」 |
+| §2.4 ISP | architecture.md §3.3 Repository Port 按聚合定义；service-conventions.md「入站 UseCase 端口 + 默认具体 class 实现」 |
 | §2.5 DIP | architecture.md §1 分层依赖规则、§8 反模式 #3/#9 |
 | §2.6 LoD | 健身操 §2.5 一行一个点（含例外表）、§2.9 Tell, Don't Ask；architecture.md §6 Interfaces 零业务逻辑 |

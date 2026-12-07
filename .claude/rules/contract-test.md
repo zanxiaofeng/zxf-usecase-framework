@@ -1,24 +1,20 @@
 ---
 paths:
-  - "**/*.groovy"
-  - "**/contract/**/*.java"
+- '**/*.groovy'
+- '**/contract/**/*.java'
 ---
 # Contract Test Guide
 
-**版本：** 1.1（2026-08-19 修订：cleanup 脚本名统一；标注适用边界）
-
 > **职责边界：** 本文件定义契约测试的目录结构、Groovy DSL 模板、Base Test 类、Checklist。测试分层与包结构见 `test-conventions.md`，API 设计规范（URL/Method/状态码）见 `api-conventions.md`。
->
-> **适用边界：** 本文件在项目引入 Spring Cloud Contract 依赖后生效；未引入契约测试基础设施的项目落地时按本章执行。
 
 ***
 
-## Contract Test vs E2E Test
+## Contract Test vs API Test
 
-| 维度 | E2E Test | Contract Test |
+| 维度 | API Test | Contract Test |
 |------|----------|---------------|
 | 目的 | 验证**行为**（代码做了什么） | 验证**接口**（API 长什么样） |
-| 运行方式 | MockMvc（@SpringBootTest + @AutoConfigureMockMvc） | MockMvc + RestAssuredMockMvc |
+| 运行方式 | WebTestClient + RANDOM_PORT | MockMvc + RestAssuredMockMvc |
 | 数据 | @Sql 种子数据 + JSON fixtures | 内联或文件引用的固定数据 |
 | 产出 | 测试结果 | 消费者端 Stub（供其他服务使用） |
 
@@ -53,7 +49,7 @@ src/test/java/{base-package}/contract/
 
 所有响应体必须匹配 `ApiResponse<T>` 结构：`{ code, data: { ... }, timestamp }`。
 
-> **成功响应 code 统一为 `"000000"`，错误响应 code 为语义化字符串**（领域异常的 `CODE` 常量，如 `"{ENTITY}_NOT_FOUND"`、`"VALIDATION_ERROR"`）。见 `exception-handling.md` §3.2 与 `api-conventions.md`。
+> **成功响应 code 统一为 `"000000"`，错误响应 code 按模块编号（如 `"001001"`）。** ErrorCode 枚举定义见 `exception-handling.md` §3.2。
 
 ### Create (POST 201)
 ```groovy
@@ -122,7 +118,7 @@ Contract.make {
         status 404
         headers { header("Content-Type", "application/json") }
         body([
-            code     : "{ENTITY}_NOT_FOUND",
+            code     : "001001",
             message  : $(regex(nonEmpty())),
             timestamp: $(regex(iso8601WithOffset()))
         ])
@@ -144,7 +140,7 @@ Contract.make {
         status 400
         headers { header("Content-Type", "application/json") }
         body([
-            code     : "VALIDATION_ERROR",
+            code     : "000002",
             message  : $(regex(nonEmpty())),
             timestamp: $(regex(iso8601WithOffset()))
         ])
@@ -206,7 +202,7 @@ package {base-package}.contract;
 @SpringBootTest(classes = {Project}Application.class, webEnvironment = MOCK)
 @AutoConfigureMockMvc                   // SB4：@SpringBootTest 不再自动提供 MockMvc
 @ActiveProfiles("test")
-@Sql(scripts = "/sql-data/cleanup/clean-up.sql", executionPhase = BEFORE_TEST_METHOD)
+@Sql(scripts = "/sql-data/cleanup/cleanup-all.sql", executionPhase = BEFORE_TEST_METHOD)
 @Sql(scripts = "/sql-data/init/data.sql")
 public abstract class ContractBaseTest {
     @Autowired  // 测试基类允许字段注入(Spring Test 业内惯例);生产代码必须构造器注入
@@ -227,7 +223,7 @@ public abstract class ContractBaseTest {
 
 ## Checklist
 - [ ] 所有响应体匹配 `ApiResponse<T>` 结构（`code`/`data`/`timestamp`）
-- [ ] 成功响应 code 为 `"000000"`，错误响应 code 为语义化字符串（如 `"{ENTITY}_NOT_FOUND"`）
+- [ ] 成功响应 code 为 `"000000"`，错误响应 code 按模块编号（如 `"001001"`）
 - [ ] DELETE 契约返回 204 No Content，无响应体
 - [ ] Request/Response 字段匹配 `docs/design/api-spec-v1.md`
 - [ ] 使用 regex 处理动态值（id、timestamp、email）
