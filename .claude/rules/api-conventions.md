@@ -1,41 +1,46 @@
 ---
 paths:
-- '**/interfaces/**/*.java'
-- '**/docs/**/*.md'
+  - "**/src/main/**/*Controller.java"
+  - "**/src/main/**/*Request.java"
+  - "**/src/main/**/*Response.java"
+  - "**/docs/api/**/*.md"
+  - "**/openapi*.yml"
+  - "**/openapi*.yaml"
+  - "**/src/main/**/interfaces/**/*.java"
 ---
 # API Design Conventions
 
-## URL Pattern
-- Base path: `/api/v{version}/{resource}`
-- Plural nouns: `/users`, `/orders`
-- No verbs in URL (use HTTP Method)
+> 入口组件形态由 `architecture.md` 决定。本文件定义 HTTP 契约；新功能/端点与测试均先读 `docs/guides/testing.md`。
 
-## HTTP Method Semantics
-| Method | Purpose | Success Code |
-|--------|---------|-------------|
-| GET    | Query   | 200 |
-| POST   | Create  | 201 |
-| PUT    | Full update | 200 |
-| PATCH  | Partial update | 200 |
-| DELETE | Delete  | **204** |
+## 1. Resource、Method 与端点建模选型
 
-## Response Body
+- Base path `/api/v{version}/{resource-plural}`；资源用复数名词。
+- **状态码与典型写法**：POST 创建返回 **`201 Created` + `Location` 响应头**（用 `ServletUriComponentsBuilder.fromCurrentRequest().path("/{id}").buildAndExpand(id).toUri()` 构造，禁止硬编码域名）；PUT 全量更新 / PATCH 部分更新返回 `200`；异步受理 `202`；**DELETE 成功必须返回 `204 No Content` 且无响应体**（`ResponseEntity<Void>`）。
+- **业务动作端点选型**：简单属性修改用 PUT/PATCH；**带独立业务语义与专属输入的状态流转**（如取消订单需传 `CancelOrderRequest`、审批拒绝需传原因）优先建模为清晰的子资源动词端点 `POST /api/v1/orders/{id}/cancel`，**禁止把多个互斥动作的参数塞进同一个大而全的 `PUT /orders/{id}` DTO**。
+- **错误状态码分界**：`400` 格式/校验错误，`404` 权威数据源确认不存在（读模型尚未追平不得直接等同 404，按 `architecture.md` 新鲜度语义处理），`409` 重复、状态非法或乐观锁版本冲突；业务规则违反用 `400` / `409` / `422` 由 `ErrorCode.httpStatus` 决定，全项目统一。
+- **版本演进**：新版本新增 Controller 类（如 `{Entity}V2Controller`），禁止在同一 Controller 里用 `if` 判断版本。
+
+## 2. 统一响应与 Controller 锚点
+
+所有非 204 HTTP 端点返回 `ResponseEntity<ApiResponse<T>>`；成功码是项目级唯一约定，可用 `"000000"` 或 `"SUCCESS"`，不得同项目混用。错误响应使用同一信封并可含字段错误列表。
+
 ```json
 {
   "code": "000000",
-  "data": { },
+  "data": {},
   "message": null,
   "timestamp": "2026-04-27T12:00:00+08:00",
   "traceId": "abc123"
 }
 ```
 
-## Error Response
+错误响应结构（含校验失败明细 `errors[]`，敏感 `rejectedValue` 脱敏为 `"***"`）：
+
 ```json
 {
-  "code": "002001",
+  "code": "000002",
   "data": null,
-  "message": "Request validation failed",
+  "message": "Validation failed",
   "timestamp": "2026-04-27T12:00:00+08:00",
   "traceId": "abc123",
   "errors": [
@@ -44,117 +49,52 @@ paths:
 }
 ```
 
-## Downstream Side Effects
-When an endpoint triggers a downstream call, document it in the API spec:
-- Endpoint URL, payload format, failure mode
-- Example: `POST /api/v1/{resource}` sends `POST /api/v1/{downstream-service}/{event-name}`
+`ApiResponse<T>`（位置由 `architecture.md` 决定）：字段 `code` / `data` / `message` / `timestamp` / `traceId` / `errors`，类上 `@JsonInclude(NON_NULL)`；静态工厂 `success(T data)`、`error(ErrorCode errorCode, String message, String traceId)`、`error(ErrorCode, String, String, List<FieldError> errors)`；内部类 `FieldError{field, message, rejectedValue}`。完整类定义与 Handler 写法见 `docs/guides/spring-boot-recipes.md` §1.1。
 
-To add a new endpoint, use the `/add-endpoint` skill or follow the step-by-step process defined there.
-
-## API Versioning Strategy
-- **URL-based versioning**: `/api/v1/...`, `/api/v2/...`
-- **When to bump version**: breaking changes (removing fields, changing types, renaming endpoints)
-- **Non-breaking changes** (adding optional fields, new endpoints) do NOT require version bump
-- **Version coexistence**: both versions run simultaneously, old version deprecated with sunset header
-- **Controller organization**: `{Entity}V1Controller`, `{Entity}V2Controller` — separate classes, same or different packages
-- **Deprecation**: `@Deprecated` annotation + `Sunset` response header, minimum 6 months overlap before removal
-
-## Pagination Conventions
-
-All list endpoints must accept Spring Data `Pageable` and return `ApiResponse<Page<T>>`.
-
-### Request Parameters
-
-| Parameter | Type   | Default | Description |
-|-----------|--------|---------|-------------|
-| `page`    | int    | 0       | Zero-based page index |
-| `size`    | int    | 20      | Page size |
-| `sort`    | string | —       | `field,asc` or `field,desc` (repeatable) |
-
-### Controller Example
+Controller 写法（入口与返回类型随 `architecture.md`：UseCase Port / ApplicationService / Service / Handler；Response / Representation / View）：
 
 ```java
+// 列表：入口只接 Pageable，禁止收裸 page/size 再手写 PageRequest.of（size 无上限会拖全表）
 @GetMapping
-public ResponseEntity<ApiResponse<Page<{Entity}Response>>> list(
-        @PageableDefault(size = 20) Pageable pageable) {
-    return ResponseEntity.ok(ApiResponse.success(service.list(query, pageable)));
+public ResponseEntity<ApiResponse<Page<{Entity}Response>>> list(@PageableDefault(size = 20) Pageable pageable) {
+    return ResponseEntity.ok(ApiResponse.success(useCase.list(pageable)));
 }
-```
 
-**Rules:**
-- Use `@PageableDefault(size = 20)` for the default page size; cap the upper bound globally via `spring.data.web.pageable.max-page-size: 100` to prevent unbounded queries（`@PageableDefault` 没有 `maxPageSize` 属性）
-- Service layer accepts `Pageable`, returns `Page<{Entity}>`, Mapper converts to `Page<{Entity}Response>`
-- Never accept raw `page`/`size` parameters — let Spring Data bind `Pageable` automatically
-
-### Response Format
-
-```json
-{
-  "code": "000000",
-  "data": {
-    "content": [
-      { "id": 1, "name": "example" }
-    ],
-    "totalElements": 150,
-    "totalPages": 8,
-    "number": 0,
-    "size": 20
-  },
-  "timestamp": "2026-04-27T12:00:00+08:00",
-  "traceId": "abc123"
+@GetMapping("/{id}")
+public ResponseEntity<ApiResponse<{Entity}Response>> getById(@PathVariable @Positive Long id) {
+    return ResponseEntity.ok(ApiResponse.success(useCase.findById(id)));
 }
-```
 
-## HTTP Status Codes
+@PostMapping
+public ResponseEntity<ApiResponse<{Entity}Response>> create(@Valid @RequestBody Create{Entity}Request request) {
+    {Entity}Response created = useCase.create(request);
+    URI location = ServletUriComponentsBuilder.fromCurrentRequest().path("/{id}")
+            .buildAndExpand(created.id()).toUri();
+    return ResponseEntity.created(location).body(ApiResponse.success(created));
+}
 
-### Success Codes
-
-| Code | Meaning | When to Use |
-|------|---------|-------------|
-| **200 OK** | Successful retrieval or update | GET, PUT, PATCH responses |
-| **201 Created** | Resource created successfully | POST responses; include `Location` header |
-| **204 No Content** | Successful with no response body | DELETE responses |
-| **202 Accepted** | Request accepted for async processing | Long-running operations, async tasks |
-
-### Error Codes
-
-| Code | Meaning | When to Use |
-|------|---------|-------------|
-| **400 Bad Request** | Malformed request or validation failure | Invalid JSON, missing required fields |
-| **404 Not Found** | Resource does not exist | `findById` returns empty |
-| **409 Conflict** | State conflict | Duplicate resource, optimistic lock failure |
-| **422 Unprocessable Entity** | Semantically invalid request | Business rule violation, invalid state transition |
-
-### DELETE Convention
-
-DELETE endpoints must return **204 No Content** (not 200 OK). The response has no body.
-
-```java
 @DeleteMapping("/{id}")
 public ResponseEntity<Void> delete(@PathVariable @Positive Long id) {
-    service.delete(id);
+    useCase.delete(id);
     return ResponseEntity.noContent().build();
 }
 ```
 
-This aligns with the HTTP Method Semantics table above where DELETE returns **204**.
+- null 字段可用 `@JsonInclude(NON_NULL)` 省略；错误定位依赖稳定 `code` 和 `errors[].field`，不依赖可本地化消息文本。
+- 敏感字段、数据库内部状态和下游堆栈不得进入响应；Entity 不直接作为 API 出入参。
+- Controller 只做协议转换、`@Valid` 触发和用例调用，不做业务判断或 try-catch。
 
-## @PathVariable Validation
+## 3. 参数与分页
 
-All path variable IDs must use `@Positive` validation to reject zero and negative values.
+- 路径中的实体 ID 必须 `@Positive`；其他参数选择匹配语义的约束；Controller 无需类级 `@Validated`（MVC 内建方法校验）。
+- 请求 DTO 字段内聚 Bean Validation；嵌套对象与集合元素按需 `@Valid`，详见 `validation.md`。
+- 每个项目只选一种分页模式，由 architecture 明确：
+  - Spring Data `Pageable`：用 `@PageableDefault(size = 20)` 设默认页大小，通过全局配置 `spring.data.web.pageable.max-page-size: 100` 限制上限（**注意：`@PageableDefault` 没有 `maxPageSize` 属性，切勿杜撰**）；用例接受 Pageable，Mapper 用 `page.map(...)` 转响应 Page。
+  - 手动分页基类：在基类统一 clamp `page >= 0`、`1 <= size <= 100`；不得误以为 `spring.data.web.pageable.max-page-size` 对手动属性绑定生效。
+- 列表返回 `ApiResponse<Page<T>>` 或项目统一的等价分页信封，字段至少包含 content、totalElements、totalPages、number、size。
 
-```java
-@GetMapping("/{id}")
-public ResponseEntity<ApiResponse<{Entity}Response>> getById(
-        @PathVariable @Positive Long id) {
-    return ResponseEntity.ok(ApiResponse.success(service.findById(id)));
-}
-```
+## 4. 契约演进与副作用
 
-**Rules:**
-- Every `@PathVariable` representing an entity ID must be annotated with `@Positive`
-- This applies to all HTTP methods: GET, PUT, PATCH, DELETE
-- `@Positive` rejects `0` and negative values(按 Jakarta Validation 规范,**null 视为 valid**;若需非空请叠加 `@NotNull`。`@PathVariable` 缺失时 Spring 已先返回 400,不会进入方法为 null)
-- For composite keys or non-ID path variables, use the most appropriate constraint (`@NotBlank`, `@Pattern`, etc.)
-
-> 参数校验的完整规范（声明式 Bean Validation、命令式断言、`@Valid` vs `@Validated` 等）见 `validation.md`。
+- 删除/重命名字段、改变类型或语义属于破坏性变更，使用新版本并存；新增可选字段通常不需升版。
+- API 规格必须记录请求/响应、错误语义、权限、下游及事件副作用；跨模块 Facade DTO 与公开事件同样按契约演进。
+- 项目采用消费者契约时同步契约定义；未采用时不得仅为满足清单引入新框架。
